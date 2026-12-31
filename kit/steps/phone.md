@@ -13,11 +13,11 @@ all of them: `qr_codes.html` (installation and apps) and `test_qr_codes.png`. Do
 
 **To show a code**, when a step below says so, only the one it needs, in the conversation:
 
-1. open the image with your tool that reads images (`Read` in Claude Code), or the one that sends a file to the user if you have it;
-2. put it in your message too, as a Markdown image with its full path: `![Enumeration app](/full/path/qr_codes/qr_<app_id>.png)`;
-3. say what it is, and that a click enlarges it if it is too small to scan. Then ask the question of the step.
+1. In Claude Code, open the image with `Read`: the user sees it above your next message. With another agent, put it in your message as a Markdown image with
+   its full path, `![Enumeration app](/full/path/qr_codes/qr_<app_id>.png)`, or use the tool that sends a file to the user if you have one.
+2. Say what the code is, and that a click enlarges it if it is too small to scan. Then ask the question of the step.
 
-Which of the two they see depends on the tool and the terminal, and some show neither. **If they do not see it**, open `qr_codes/qr_codes.html` or
+Not every terminal shows images. **If they do not see it**, open `qr_codes/qr_codes.html` or
 `qr_codes/test_qr_codes.png` on their screen (`open`, `xdg-open` or `start`), and keep to these pages for the next codes. If a sandbox blocks this, have them type
 `! open qr_codes/qr_codes.html qr_codes/test_qr_codes.png` (without the `!` in a terminal), in an ordinary message that ends your turn.
 

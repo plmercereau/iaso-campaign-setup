@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stock by area</title>
+<style>
+  :root {
+    --page: #f7f7f4; --surface: #ffffff; --text: #1b1b19; --muted: #6b6a65; --border: rgba(0, 0, 0, .1);
+    --in: #2a78d6; --out: #c8862a; --loss: #c2577a; --balance: #1baf7a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #161615; --surface: #20201e; --text: #ecebe6; --muted: #a3a29b; --border: rgba(255, 255, 255, .12);
+      --in: #5b9ce6; --out: #d9a04c; --loss: #d67a98; --balance: #3cc493;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 16px; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 12px; align-items: end; justify-content: space-between; }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 14px; margin: 0; color: var(--muted); }
+  .sub { color: var(--muted); font-size: 13px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+  label { display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+  input, select, button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+  button { cursor: pointer; }
+  main { padding: 16px; display: grid; gap: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; border-top: 3px solid var(--c, var(--border)); }
+  .tile .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+  .tile .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .n { font-size: 12px; color: var(--muted); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child, td.l, th.l { text-align: left; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--surface); }
+  td.neg { color: var(--loss); font-weight: 600; }
+  .error { color: #d03b3b; padding: 16px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1 id="title">Stock by area</h1>
+    <div class="sub" id="subtitle">Loading…</div>
+  </div>
+  <div class="filters">
+    <label>From <input type="date" id="f-from"></label>
+    <label>To <input type="date" id="f-to"></label>
+    <label>Group by <select id="f-level"></select></label>
+    <button id="f-export">Export CSV</button>
+  </div>
+</header>
+<main>
+  <div class="error hidden" id="error"></div>
+  <section class="tiles" id="tiles"></section>
+  <section class="card"><table id="table"></table></section>
+  <h2 id="moves-title">Last movements</h2>
+  <section class="card"><table id="moves"></table></section>
+</main>
+
+<script type="module">
+import { parquetReadObjects } from 'https://cdn.jsdelivr.net/npm/hyparquet@1.26.2/+esm';
+import { compressors } from 'https://cdn.jsdelivr.net/npm/hyparquet-compressors@1.1.1/+esm';
+
+/* ======================================================== configuration ==
+   ADAPT: the ids of the stock forms created during the setup (null = not used),
+   the title, and the org unit type names offered in "Group by" (top to bottom). */
+const CONFIG = {
+  title: 'Net campaign — stock by area',
+  forms: {
+    receipt: null,   // 10 stock receipt
+    issue: null,     // 11 stock issue to a team
+    return: null,    // 12 stock return from a team
+    transfer: null,  // 13 stock transfer
+    loss: null,      // 14 stock loss or damage
+  },
+  levels: ['Region', 'District', 'Health facility'],
+  lastMovements: 50,
+};
+
+/* One entry per movement: the form field with the number of nets, the field that says
+   where from / where to or why, and the sign in the balance (same as the stock rules). */
+const MOVES = {
+  receipt:  { label: 'Received',    total: 'rec_total_nets', detail: 'rec_source',      sign: +1, color: '--in' },
+  return:   { label: 'Returned',    total: 'ret_total_nets', detail: 'ret_team_code',   sign: +1, color: '--in' },
+  issue:    { label: 'Issued',      total: 'iss_total_nets', detail: 'iss_destination', sign: -1, color: '--out' },
+  transfer: { label: 'Transferred', total: 'tr_total_nets',  detail: 'tr_destination',  sign: -1, color: '--out' },
+  loss:     { label: 'Lost',        total: 'loss_pieces',    detail: 'loss_type',       sign: -1, color: '--loss' },
+};
+
+/* ================================================================= api ==
+   Served by IASO (/pages/<slug>/), the page calls the API on its own domain with
+   the session cookie of the logged-in user: no token in the page. */
+
+async function fetchParquet(path, query, columns) {
+  const u = new URL(path, location.origin);
+  for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
+  const res = await fetch(u, { credentials: 'include' });
+  if (res.status === 401 || res.status === 403) throw new Error('Not logged in to IASO, or no access to this data.');
+  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
+  return parquetReadObjects({ file: await res.arrayBuffer(), compressors, columns });
+}
+
+const fetchForm = id => (id ? fetchParquet('/api/instances/', { form_ids: id, parquet: 'true' }) : Promise.resolve([]));
+
+const fetchOrgUnits = () => fetchParquet('/api/orgunits/', { parquet: 'true', order: 'id' },
+  ['org_unit_id', 'org_unit_name', 'org_unit_type_name', 'org_unit_parent_id']);
+
+/* ============================================================ hierarchy == */
+
+function buildHierarchy(rows) {
+  const byId = new Map(rows.map(r => [Number(r.org_unit_id), {
+    id: Number(r.org_unit_id), name: r.org_unit_name, type: r.org_unit_type_name,
+    parent: r.org_unit_parent_id == null ? null : Number(r.org_unit_parent_id),
+  }]));
+  const memo = new Map();
+  // The ancestor of each type, found by walking up the parents.
+  const ancestors = id => {
+    if (memo.has(id)) return memo.get(id);
+    const out = {};
+    for (let n = byId.get(id), guard = 0; n && guard < 30; n = byId.get(n.parent), guard++) {
+      if (!(n.type in out)) out[n.type] = n;
+    }
+    memo.set(id, out);
+    return out;
+  };
+  return { byId, ancestors };
+}
+
+/* ================================================================ data == */
+
+const num = v => (v == null || v === '' ? 0 : Number(v) || 0);
+const day = (v, fallback) => {
+  if (v) return String(v).slice(0, 10);
+  if (fallback == null) return null;
+  const d = typeof fallback === 'number' ? new Date(fallback * (fallback < 1e12 ? 1000 : 1)) : new Date(fallback);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+};
+
+// Field names are those of the example XLSForms: keep them in sync with the forms.
+function normalize(raw) {
+  return Object.entries(raw).flatMap(([kind, rows]) => rows.map(r => ({
+    kind,
+    ou: r.iaso_subm_org_unit_id == null ? null : Number(r.iaso_subm_org_unit_id),
+    store: r.iaso_subm_org_unit_name || '',
+    day: day(r.activity_date, r.iaso_subm_source_created_at),
+    nets: num(r[MOVES[kind].total]),
+    detail: r[MOVES[kind].detail] ?? '',
+    by: r.iaso_subm_created_by_username || '',
+  })));
+}
+
+function sums(moves) {
+  const s = Object.fromEntries(Object.keys(MOVES).map(k => [k, 0]));
+  for (const m of moves) s[m.kind] += m.nets;
+  return s;
+}
+const balanceOf = moves => moves.reduce((b, m) => b + MOVES[m.kind].sign * m.nets, 0);
+
+/* =============================================================== view == */
+
+const fmt = new Intl.NumberFormat('en');
+const int = v => (v == null ? '—' : fmt.format(Math.round(v)));
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+const COLUMNS = [...Object.entries(MOVES).map(([k, m]) => [k, m.label]), ['balance', 'Balance']];
+
+const state = { moves: [], hierarchy: null, from: '', to: '', level: CONFIG.levels[0], rows: [] };
+
+// Movements are counted between the two dates; the balance counts everything up to "To".
+const upTo = m => !state.to || (m.day && m.day <= state.to);
+const inRange = m => upTo(m) && (!state.from || (m.day && m.day >= state.from));
+
+function render() {
+  const period = state.moves.filter(inRange);
+  const stock = state.moves.filter(upTo);
+  const s = sums(period);
+  const balance = balanceOf(stock);
+  document.getElementById('tiles').innerHTML = [
+    ...Object.entries(MOVES).map(([k, m]) => [m.label, int(s[k]), 'nets', m.color]),
+    ['Balance', int(balance), state.to ? `on ${state.to}` : 'today', '--balance'],
+  ].map(([k, v, n, c]) =>
+    `<div class="tile" style="--c:var(${c})"><div class="k">${esc(k)}</div><div class="v">${v}</div><div class="n">${esc(n)}</div></div>`).join('');
+
+  // One row per org unit of the chosen level; movements above that level go to "(other)".
+  const groups = new Map();
+  const bucket = ou => {
+    const unit = ou == null ? null : state.hierarchy.ancestors(ou)[state.level];
+    const key = unit ? unit.id : 'other';
+    if (!groups.has(key)) groups.set(key, { name: unit ? unit.name : '(other)', period: [], stock: [] });
+    return groups.get(key);
+  };
+  for (const m of period) bucket(m.ou).period.push(m);
+  for (const m of stock) bucket(m.ou).stock.push(m);
+  state.rows = [...groups.values()].map(g => ({ name: g.name, ...sums(g.period), balance: balanceOf(g.stock) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  document.getElementById('table').innerHTML =
+    `<thead><tr><th>${esc(state.level)}</th>${COLUMNS.map(c => `<th>${c[1]}</th>`).join('')}</tr></thead><tbody>`
+    + state.rows.map(r => `<tr><td>${esc(r.name)}</td>${COLUMNS.map(([k]) =>
+      `<td${k === 'balance' && r[k] < 0 ? ' class="neg" title="More nets out than in: a movement is missing"' : ''}>${int(r[k])}</td>`).join('')}</tr>`).join('')
+    + '</tbody>';
+
+  const last = [...period].sort((a, b) => (b.day || '').localeCompare(a.day || '')).slice(0, CONFIG.lastMovements);
+  document.getElementById('moves-title').textContent = `Last ${last.length} movements`;
+  document.getElementById('moves').innerHTML =
+    '<thead><tr><th class="l">Date</th><th class="l">Store</th><th class="l">Movement</th><th>Nets</th>'
+    + '<th class="l">From / to / reason</th><th class="l">By</th></tr></thead><tbody>'
+    + last.map(m => `<tr><td>${esc(m.day || '—')}</td><td class="l">${esc(m.store)}</td><td class="l">${esc(MOVES[m.kind].label)}</td>`
+      + `<td>${int(m.nets)}</td><td class="l">${esc(m.detail)}</td><td class="l">${esc(m.by)}</td></tr>`).join('')
+    + '</tbody>';
+
+  document.getElementById('subtitle').textContent = `${int(period.length)} movements`
+    + (state.from || state.to ? ` between ${state.from || '…'} and ${state.to || '…'}` : '');
+}
+
+function exportCsv() {
+  const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [[state.level, ...COLUMNS.map(c => c[1])].map(cell).join(',')]
+    .concat(state.rows.map(r => [r.name, ...COLUMNS.map(([k]) => r[k])].map(cell).join(',')));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\n')], { type: 'text/csv' }));
+  a.download = `stock-${state.level.toLowerCase().replace(/\W+/g, '-')}.csv`;
+  a.click();
+}
+
+async function boot() {
+  document.title = CONFIG.title;
+  document.getElementById('title').textContent = CONFIG.title;
+  const sel = document.getElementById('f-level');
+  sel.innerHTML = CONFIG.levels.map(l => `<option${l === state.level ? ' selected' : ''}>${esc(l)}</option>`).join('');
+  sel.addEventListener('change', e => { state.level = e.target.value; render(); });
+  document.getElementById('f-from').addEventListener('change', e => { state.from = e.target.value; render(); });
+  document.getElementById('f-to').addEventListener('change', e => { state.to = e.target.value; render(); });
+  document.getElementById('f-export').addEventListener('click', exportCsv);
+  try {
+    const names = Object.keys(CONFIG.forms);
+    const [ous, ...tables] = await Promise.all([fetchOrgUnits(), ...names.map(n => fetchForm(CONFIG.forms[n]))]);
+    state.hierarchy = buildHierarchy(ous);
+    state.moves = normalize(Object.fromEntries(names.map((n, i) => [n, tables[i]])));
+    render();
+  } catch (e) {
+    const box = document.getElementById('error');
+    box.textContent = e.message;
+    box.classList.remove('hidden');
+    document.getElementById('subtitle').textContent = '';
+  }
+}
+
+boot();
+</script>
+</body>
+</html>

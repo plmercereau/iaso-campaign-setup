@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stock</title>
+<!-- Mobile report: runs OFFLINE inside the IASO app (Stock project). No CDN. -->
+<style>
+  :root { --page: #f7f7f4; --surface: #fff; --text: #1b1b19; --muted: #6b6a65; --border: rgba(0,0,0,.1);
+          --in: #1baf7a; --out: #d03b3b; --reset: #2a78d6; --warn: #8a5a00; }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #161615; --surface: #20201e; --text: #ecebe6; --muted: #a3a29b; --border: rgba(255,255,255,.12);
+            --in: #3cc493; --out: #e06666; --reset: #5b9ce6; --warn: #e0b45c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+  header { padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+  h1 { font-size: 17px; margin: 0; }
+  .sub { color: var(--muted); font-size: 13px; }
+  main { padding: 12px 16px; display: grid; gap: 12px; }
+  .balance { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+  .balance .v { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); font-size: 14px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  td.q { text-align: right; font-weight: 600; }
+  .ADD { color: var(--in); } .SUBTRACT { color: var(--out); } .RESET { color: var(--reset); }
+  th { font-size: 12px; color: var(--muted); }
+  h2 { font-size: 14px; margin: 4px 0 0; color: var(--muted); }
+  .warn { color: var(--warn); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Stock</h1>
+  <div class="sub" id="where">…</div>
+</header>
+<main>
+  <div class="warn" id="warn"></div>
+  <section class="balance"><div class="sub">Balance on this phone</div><div class="v" id="balance">—</div></section>
+  <h2>Totals by movement</h2>
+  <table id="totals"></table>
+  <h2>Last movements</h2>
+  <table id="ledger"></table>
+</main>
+<script>
+/* The stock ledger is filled by the stock rules configured in IASO (SKU + form +
+   question + impact). This report only reads it. */
+var bridge = window.Android || null;
+function call(fn) { try { var r = fn(); return typeof r === "string" ? JSON.parse(r) : r; } catch (e) { return null; } }
+
+var FAKE_ORG_UNIT = { id: "101", name: "Facility A" };
+var FAKE_BALANCE = { Nets: 340 };
+var FAKE_LEDGER = [
+  { formName: "Stock receipt", value: 500, impact: "ADD", createdAt: Date.now() - 3 * 86400000, synced: true },
+  { formName: "Stock issue to a team", value: 150, impact: "SUBTRACT", createdAt: Date.now() - 86400000, synced: true },
+  { formName: "Stock return from a team", value: 20, impact: "ADD", createdAt: Date.now() - 3600000, synced: false },
+  { formName: "Stock loss or damage", value: 30, impact: "SUBTRACT", createdAt: Date.now() - 600000, synced: false }
+];
+
+var orgUnit = bridge ? call(function () { return bridge.currentOrgUnit(); }) : null;
+var demo = !bridge || !orgUnit;
+if (!orgUnit) orgUnit = FAKE_ORG_UNIT;
+// Local calendar date of the phone (not UTC), as YYYY-MM-DD.
+function localDay(d) { var p = function (n) { return (n < 10 ? "0" : "") + n; }; return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()); }
+var today = localDay(new Date());
+// getStockValueAt(date, orgUnitId): value of every SKU at the START of that day (YYYY-MM-DD).
+var tomorrow = localDay(new Date(Date.now() + 86400000));
+var balance = (!demo && call(function () { return bridge.getStockValueAt(tomorrow, String(orgUnit.id)); })) || FAKE_BALANCE;
+var ledger = (!demo && call(function () { return bridge.loadStockLedgerItems(String(orgUnit.id)); }));
+if (!Array.isArray(ledger)) { ledger = FAKE_LEDGER; demo = true; }
+
+var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+var sign = { ADD: "+", SUBTRACT: "−", RESET: "=" };
+
+document.getElementById("where").textContent = orgUnit.name + " · " + today;
+document.getElementById("warn").textContent = demo ? "Demo data: the IASO app bridge is not available here." : "";
+document.getElementById("balance").textContent =
+  Object.keys(balance).map(function (k) { return balance[k] + " " + k; }).join(" · ") || "—";
+
+var totals = {};
+ledger.forEach(function (i) {
+  var k = i.formName + "|" + i.impact;
+  totals[k] = (totals[k] || 0) + Number(i.value || 0);
+});
+document.getElementById("totals").innerHTML = "<tr><th>Form</th><th></th></tr>" +
+  Object.keys(totals).sort().map(function (k) {
+    var p = k.split("|");
+    return "<tr><td>" + esc(p[0]) + '</td><td class="q ' + p[1] + '">' + sign[p[1]] + totals[k] + "</td></tr>";
+  }).join("");
+
+document.getElementById("ledger").innerHTML = "<tr><th>Date</th><th>Form</th><th></th></tr>" +
+  ledger.slice().sort(function (a, b) { return Number(b.createdAt) - Number(a.createdAt); }).slice(0, 30).map(function (i) {
+    var d = new Date(Number(i.createdAt));
+    return "<tr><td>" + (isNaN(d) ? "" : localDay(d) + " " + d.toTimeString().slice(0, 5)) + (i.synced === false ? " ⏳" : "") +
+      "</td><td>" + esc(i.formName) + '</td><td class="q ' + i.impact + '">' + sign[i.impact] + esc(i.value) + "</td></tr>";
+  }).join("");
+</script>
+</body>
+</html>

@@ -1,0 +1,92 @@
+# Campaign inputs. Fill with the campaign team before touching the account.
+# Leave a value empty when unknown: the setup asks for it when it is needed.
+
+campaign:
+  name: ""                      # e.g. "2027 net distribution campaign"
+  country: ""
+  form_languages: [English, French]   # one label column per language in the XLSForms
+  start_date: ""                # YYYY-MM-DD
+  enumeration_days: 0
+  distribution_days: 0
+
+account:
+  iaso_url: https://app.openiaso.com
+  account_id: null              # from `scripts/iaso.py whoami`
+
+pyramid:
+  source: ""                    # dhis2 | excel (file below) | gpkg (file below) | demo | existing (already in the account)
+  file: ""                      # e.g. my_pyramid.xlsx (from templates/pyramid_template.xlsx) or my_pyramid.gpkg
+  dhis2_url: ""                 # when source is dhis2; the login and password are entered in IASO, never here
+  levels:                       # top to bottom, with their org unit type ids
+    - {name: Country, type_id: null}
+    - {name: Region, type_id: null}
+    - {name: District, type_id: null}
+    - {name: Health facility, type_id: null}
+    - {name: Village, type_id: null}
+  household_level: Health facility   # level households are registered at
+  scope:                        # districts (or regions) covered by the campaign
+    - {name: "", org_unit_id: null}
+
+apps:                           # remove the ones not needed; app_id must be unique on the server
+                                # names: the distinctive word first (phones cut long names)
+  enumeration:    {app_id: "", name: "Enumeration"}
+  distribution:   {app_id: "", name: "Distribution"}
+  special_groups: {app_id: "", name: "Special groups"}
+  workers:        {app_id: "", name: "Workers & attendance"}
+  stock:          {app_id: "", name: "Stock"}
+  supervision:    {app_id: "", name: "Supervision"}
+
+households:
+  qr_ticket_at_enumeration: true
+  allocation_rule: "one net per sleeping space to cover, at most one per person"
+  phone_regex: "^[0-9]{8}$"
+  id_number_label: "National ID number"
+  register_absent_and_refusals: true
+  register_served_by_routine: true
+  routine_years: []             # e.g. [2025, 2026]
+
+nets:
+  qr_coded: true
+  bale_size: 50
+
+special_groups:
+  source: field                 # field | plan (imported list)
+  types: [orphanage, prison, police_station, military_camp, religious_community, boarding_school]
+
+workers:
+  roles:                        # code: {label, daily_rate, one_off_allowance}
+    team_leader:        {label: "Team leader", daily_rate: 0, one_off_allowance: 0}
+    enumeration_agent:  {label: "Enumeration agent", daily_rate: 0, one_off_allowance: 0}
+    distribution_agent: {label: "Distribution agent", daily_rate: 0, one_off_allowance: 0}
+  currency: ""
+  mobile_money_fees: []          # [{min, max, fee}]
+  attendance_validated_by: "health facility head"
+
+stock:
+  tracked_in_app: true
+  warehouses: []
+  levels_holding_stock: [District, Health facility]
+  distributions_decrease_stock: false   # true only if issues to teams are not recorded
+
+users:
+  source: ""                    # spreadsheet path, or "create on request"
+  default_language: en
+
+deliverables:                   # decide at the start (INSTRUCTIONS.md § 3); the setup is finished when all of it is done
+  mobile_reports:               # one report per app: campaign_progress | attendance | stock | none
+    enumeration:    campaign_progress
+    distribution:   campaign_progress
+    special_groups: none
+    workers:        attendance
+    stock:          stock
+    supervision:    none
+  map:
+    enabled: true               # map of households: mobile progress reports and web campaign dashboard
+    place_labels: true          # place names on the map
+    base_map: light             # martin.bluesquare.org tiles, drawn light | dark; none (plain background)
+  web_pages:                    # page: [who can open it: usernames or IASO roles]
+    campaign_dashboard: []
+    attendance_payment: []      # only those who prepare the payments
+    stock_by_region: []         # stock managers, logistics
+  test_users: true              # one test user per app; random password of 12 characters or more
+  qr_codes_printable_page: true

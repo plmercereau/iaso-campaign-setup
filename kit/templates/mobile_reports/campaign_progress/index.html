@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Campaign progress</title>
+<!-- Mobile report: runs OFFLINE in the IASO app. No CDN: everything is in this file or next to
+     it in the zip (maplibre-gl.js and maplibre-gl.css for the map). -->
+<link rel="stylesheet" href="maplibre-gl.css">
+<script src="maplibre-gl.js"></script>
+<style>
+  :root { --page: #f7f7f4; --surface: #fff; --text: #1b1b19; --muted: #6b6a65; --border: rgba(0,0,0,.1);
+          --enum: #2a78d6; --dist: #1baf7a; --absent: #c8862a; --routine: #c2577a; --warn: #8a5a00; }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #161615; --surface: #20201e; --text: #ecebe6; --muted: #a3a29b; --border: rgba(255,255,255,.12);
+            --enum: #5b9ce6; --dist: #3cc493; --absent: #d9a04c; --routine: #d67a98; --warn: #e0b45c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+  header { padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+  h1 { font-size: 17px; margin: 0; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .bar { display: flex; gap: 8px; margin-top: 8px; }
+  .bar button { flex: 1; font: inherit; padding: 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+  .bar button.on { border-color: var(--enum); color: var(--enum); font-weight: 600; }
+  main { padding: 12px 16px; display: grid; gap: 12px; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--c); border-radius: 8px; padding: 8px 10px; }
+  .tile .k { font-size: 12px; color: var(--muted); }
+  .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .n { font-size: 12px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; font-variant-numeric: tabular-nums; font-size: 14px; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  th { font-size: 12px; color: var(--muted); }
+  .warn { color: var(--warn); font-size: 13px; }
+  .warn:empty { display: none; }
+  h2 { font-size: 14px; margin: 4px 0 0; color: var(--muted); }
+  #map-section { display: grid; gap: 6px; }
+  #map { height: 320px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; background: var(--c); }
+  /* Place names: drawn by the report from the data, so they show even without a base map. */
+  .place { background: rgba(255,255,255,.85); padding: 0 4px; border-radius: 3px; white-space: nowrap;
+           font: 600 12px system-ui, sans-serif; color: #1b1b19; pointer-events: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Campaign progress</h1>
+  <div class="sub" id="where">…</div>
+  <div class="bar"><button id="b-today" class="on">Today</button><button id="b-all">Whole campaign</button></div>
+</header>
+<main>
+  <div class="warn" id="warn"></div>
+  <section class="tiles" id="tiles"></section>
+  <h2>By health facility</h2>
+  <table id="table"></table>
+  <section id="map-section">
+    <h2>Map of households</h2>
+    <div class="legend">
+      <span><i style="--c:var(--enum)"></i>Enumerated</span><span><i style="--c:var(--dist)"></i>Served</span>
+      <span><i style="--c:var(--absent)"></i>Absent / refused</span><span><i style="--c:var(--routine)"></i>Routine</span>
+    </div>
+    <div class="warn" id="gps-warn"></div>
+    <div class="warn" id="tile-warn"></div>
+    <div id="map"></div>
+  </section>
+</main>
+<script>
+/* ============================================================ configuration ==
+   ADAPT: the form_id (settings sheet) of the XLSForms (not the numeric IASO ids: the bridge
+   filters on the XLSForm form_id, so the report works in any account). */
+var FORMS = {
+  household: "household_registration",
+  distribution: "net_distribution",
+  absent: "household_absent",
+  routine: "household_routine"
+};
+
+/* ADAPT: the map. `enabled: false` removes it. `gpsQuestion`: the geopoint question of the
+   forms; without it, the report uses the GPS position of the submission (TAKE_GPS_ON_FORM).
+   `labels`: name of each org unit above its households, drawn by the report (shown even without
+   network). `tiles`: Bluesquare's vector tiles (OpenStreetMap), loaded when the phone has a
+   network; `null` for no base map. Use martin.bluesquare.org, not a test server: its tiles allow
+   the origin of the app's reports (CORS). `theme`: "light" or "dark". Without network, the
+   households and the place names still show on a plain background.
+   See reference/mobile-reports.md, "Maps". */
+var MAP = {
+  enabled: true,
+  gpsQuestion: "household_gps",
+  labels: true,
+  tiles: "https://martin.bluesquare.org/osm",
+  theme: "light"
+};
+
+/* =================================================================== bridge ==
+   window.Android is provided by the IASO app. In a desktop browser it is missing: the report
+   then shows demo data, to check the layout without a phone. */
+var bridge = window.Android || null;
+
+function call(fn) {
+  try { var raw = fn(); return typeof raw === "string" ? JSON.parse(raw) : raw; }
+  catch (e) { return null; }
+}
+
+var FAKE_ITEMS = (function () {
+  var now = Date.now(), items = [];
+  var ous = [["101", "Facility A", 4.052, 9.700], ["102", "Facility B", 4.068, 9.728]];
+  for (var i = 0; i < 12; i++) {
+    var ou = ous[i % 2], day = now - (i % 3) * 86400000;
+    var gps = (ou[2] + (i % 4) * 0.002) + " " + (ou[3] + (i % 3) * 0.002) + " 0 5";
+    items.push({ id: "h" + i, entityId: "e" + i, formFormId: FORMS.household, orgUnitId: ou[0], orgUnitName: ou[1],
+      createdAt: day, values: { registration_date: day, nets_needed: String(1 + i % 3), people_count: 4, household_gps: gps } });
+    if (i % 2) items.push({ id: "d" + i, entityId: "e" + i, formFormId: FORMS.distribution, orgUnitId: ou[0], orgUnitName: ou[1],
+      createdAt: day, values: { distribution_date: day, nets_given: String(1 + i % 3) } });
+  }
+  items.push({ id: "a1", formFormId: FORMS.absent, orgUnitId: "101", orgUnitName: "Facility A", createdAt: now,
+    values: { status: "absent", household_gps: "4.050 9.708 0 5" } });
+  items.push({ id: "r1", formFormId: FORMS.routine, orgUnitId: "102", orgUnitName: "Facility B", createdAt: now,
+    values: { routine_nets_received: 2, household_gps: "4.072 9.733 0 5" } });
+  return items;
+})();
+
+/* ===================================================================== data == */
+
+var num = function (v) { var n = Number(v); return isFinite(n) ? n : 0; };
+// Local calendar date of the phone (not UTC), as YYYY-MM-DD.
+function localDay(d) { var p = function (n) { return (n < 10 ? "0" : "") + n; }; return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()); }
+// Submissions made on this phone: dates in milliseconds. Downloaded submissions: text
+// ("2027-03-14" for a date question, "2027-03-14 08:12:00" for createdAt).
+function dayOf(v) {
+  if (v == null || v === "") return null;
+  if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
+  var d = new Date(Number(v)); return isNaN(d) ? null : localDay(d);
+}
+var TODAY = localDay(new Date());
+
+var items = bridge ? call(function () { return bridge.loadForms(); }) : null;
+var demo = !Array.isArray(items);
+if (demo) items = FAKE_ITEMS;
+var orgUnit = bridge ? call(function () { return bridge.currentOrgUnit(); }) : null;
+
+function metrics(rows) {
+  var by = function (f) { return rows.filter(function (r) { return r.formFormId === FORMS[f]; }); };
+  var hh = by("household"), dist = by("distribution"), abs = by("absent"), rout = by("routine");
+  var served = {};
+  dist.forEach(function (d) { if (d.entityId) served[d.entityId] = true; });
+  var sum = function (list, key) { return list.reduce(function (s, r) { return s + num((r.values || {})[key]); }, 0); };
+  return {
+    households: hh, absents: abs, routines: rout, servedIds: served,
+    enumerated: hh.length,
+    netsNeeded: sum(hh, "nets_needed"),
+    served: hh.filter(function (h) { return h.entityId && served[h.entityId]; }).length,
+    netsGiven: sum(dist, "nets_given"),
+    absent: abs.filter(function (a) { return (a.values || {}).status === "absent"; }).length,
+    refused: abs.filter(function (a) { return (a.values || {}).status === "refused"; }).length,
+    routine: rout.length
+  };
+}
+
+var scope = "today";
+
+function inScope(r) {
+  if (scope !== "today") return true;
+  var v = r.values || {};
+  return (dayOf(v.registration_date || v.distribution_date) || dayOf(r.createdAt)) === TODAY;
+}
+
+/* ====================================================================== map == */
+
+// A geopoint question arrives as text: "latitude longitude altitude accuracy".
+function position(r) {
+  var g = (r.values || {})[MAP.gpsQuestion];
+  if (typeof g === "string") {
+    var p = g.trim().split(/\s+/).map(Number);
+    if (p.length >= 2 && isFinite(p[0]) && isFinite(p[1]) && (p[0] || p[1])) return [p[0], p[1]];
+  }
+  var lat = Number(r.latitude), lon = Number(r.longitude);
+  return r.latitude != null && isFinite(lat) && isFinite(lon) && (lat || lon) ? [lat, lon] : null;
+}
+
+var map = null, mapReady = false, pending = null, labels = [];
+// Plain background, no tiles nor fonts: used without network or without base map.
+var BLANK_STYLE = { version: 8, sources: {}, layers: [{ id: "bg", type: "background", paint: { "background-color": "#eceae4" } }] };
+function cssColor(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+function mapWarn(text) { document.getElementById("tile-warn").textContent = text; }
+
+/* Base map drawn by the report from Bluesquare's vector tiles (Protomaps / OpenStreetMap):
+   land, green areas, water, roads, buildings, boundaries, with the colours of martin's light and
+   dark styles. martin's ready-made styles (/styles/...) cannot be used here: their sprites and
+   fonts are not served to other sites (no CORS) and their URLs are relative. No text: place
+   names come from the report. Without network the tiles are missing and the land colour stays. */
+function baseStyle(tiles, dark) {
+  var c = dark
+    ? { earth: "#1f1f1f", green: "#192a24", water: "#31353f", building: "#111111", minor: "#333333",
+        major: "#3d3d3d", highway: "#474747", casing: "#1f1f1f", boundary: "#5b6374" }
+    : { earth: "#e2dfda", green: "#9cd3b4", water: "#80deea", building: "#cccccc", minor: "#ffffff",
+        major: "#ffffff", highway: "#ffffff", casing: "#e0e0e0", boundary: "#adadad" };
+  var exp = function (stops) { return ["interpolate", ["exponential", 1.6], ["zoom"]].concat(stops); };
+  var road = function (id, kind, paint, minzoom) {
+    return { id: id, type: "line", source: "osm", "source-layer": "roads", minzoom: minzoom || 0,
+             filter: ["all", ["==", ["get", "kind"], kind], ["!", ["has", "is_tunnel"]]],
+             layout: { "line-cap": "round", "line-join": "round" }, paint: paint };
+  };
+  return {
+    version: 8,
+    sources: { osm: { type: "vector", tiles: [tiles.replace(/\/$/, "") + "/{z}/{x}/{y}"], maxzoom: 15,
+                      attribution: "© OpenStreetMap" } },
+    layers: [
+      { id: "background", type: "background", paint: { "background-color": c.earth } },
+      { id: "green", type: "fill", source: "osm", "source-layer": "landuse",
+        filter: ["in", ["get", "kind"], ["literal", ["national_park", "park", "protected_area", "nature_reserve",
+          "forest", "wood", "scrub", "grassland", "grass", "village_green"]]],
+        paint: { "fill-color": c.green, "fill-opacity": ["interpolate", ["linear"], ["zoom"], 6, 0, 11, 0.8] } },
+      { id: "water", type: "fill", source: "osm", "source-layer": "water",
+        filter: ["==", ["geometry-type"], "Polygon"], paint: { "fill-color": c.water } },
+      { id: "rivers", type: "line", source: "osm", "source-layer": "water", minzoom: 9,
+        filter: ["in", ["get", "kind"], ["literal", ["river", "stream", "canal"]]],
+        paint: { "line-color": c.water, "line-width": exp([9, 0.5, 18, 10]) } },
+      { id: "buildings", type: "fill", source: "osm", "source-layer": "buildings", minzoom: 13,
+        paint: { "fill-color": c.building, "fill-opacity": 0.6 } },
+      { id: "boundaries", type: "line", source: "osm", "source-layer": "boundaries",
+        paint: { "line-color": c.boundary, "line-width": ["case", ["<=", ["get", "kind_detail"], 2], 1, 0.5],
+                 "line-dasharray": [3, 2] } },
+      road("roads-other", "other", { "line-color": c.minor, "line-width": exp([14, 0.5, 20, 10]) }, 14),
+      road("roads-minor", "minor_road", { "line-color": c.minor, "line-width": exp([11, 0, 12.5, 0.5, 15, 2, 18, 11]) }, 11),
+      road("roads-major-casing", "major_road", { "line-color": c.casing, "line-width": exp([7, 0, 12, 3, 15, 5, 18, 15]) }),
+      road("roads-major", "major_road", { "line-color": c.major, "line-width": exp([6, 0, 12, 1.6, 15, 3, 18, 13]) }),
+      road("roads-highway-casing", "highway", { "line-color": c.casing, "line-width": exp([3, 0, 6, 2, 12, 3.5, 15, 7, 18, 17]) }),
+      road("roads-highway", "highway", { "line-color": c.highway, "line-width": exp([3, 0, 6, 1.1, 12, 1.6, 15, 5, 18, 15]) })
+    ]
+  };
+}
+
+function createMap(style, warning) {
+  mapWarn(warning || "");
+  try {
+    map = new maplibregl.Map({ container: "map", style: style, center: [0, 0], zoom: 1,
+                               attributionControl: style === BLANK_STYLE ? false : { compact: true } });
+  } catch (e) { mapWarn("Map not possible on this phone (WebGL unavailable)."); return; }
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }));
+  // Missing tile (no network): the map stays usable.
+  map.on("error", function () { if (style !== BLANK_STYLE) mapWarn("Base map incomplete (no network?): households and place names are still shown."); });
+  map.on("load", function () {
+    map.addSource("households", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    map.addLayer({ id: "households", type: "circle", source: "households", paint: {
+      "circle-radius": 5, "circle-color": ["get", "color"], "circle-stroke-color": "#fff", "circle-stroke-width": 1 } });
+    mapReady = true;
+    if (pending) drawMap(pending);
+  });
+}
+
+function initMap() {
+  // The style is built here, nothing to download first: without network only the tiles are missing.
+  createMap(MAP.tiles ? baseStyle(MAP.tiles, MAP.theme === "dark") : BLANK_STYLE);
+}
+
+function drawMap(data) {
+  pending = data;
+  if (!mapReady) return;
+  map.getSource("households").setData({ type: "FeatureCollection", features: data.features });
+  labels.forEach(function (l) { l.remove(); });
+  labels = data.places.map(function (pl) {
+    var el = document.createElement("div"); el.className = "place"; el.textContent = pl.name;
+    return new maplibregl.Marker({ element: el, anchor: "bottom", offset: [0, -6] }).setLngLat([pl.lon, pl.lat]).addTo(map);
+  });
+  var f = data.features;
+  if (!f.length) return map.jumpTo({ center: [0, 0], zoom: 1 });
+  var b = new maplibregl.LngLatBounds(f[0].geometry.coordinates, f[0].geometry.coordinates);
+  f.forEach(function (x) { b.extend(x.geometry.coordinates); });
+  map.fitBounds(b, { padding: { top: 40, bottom: 30, left: 80, right: 80 }, maxZoom: 15, duration: 0 });
+}
+
+function renderMap(m) {
+  if (!MAP.enabled || !window.maplibregl) { document.getElementById("map-section").style.display = "none"; return; }
+  if (!map) initMap();
+  var features = [], places = {};
+  function add(list, colorName) {
+    var c = cssColor(colorName);
+    list.forEach(function (r) {
+      var p = position(r); if (!p) return;
+      features.push({ type: "Feature", properties: { color: c }, geometry: { type: "Point", coordinates: [p[1], p[0]] } });
+      if (!r.orgUnitName) return;
+      var s = places[r.orgUnitName] = places[r.orgUnitName] || [-90, 0, 0];
+      s[0] = Math.max(s[0], p[0]); s[1] += p[1]; s[2]++;
+    });
+  }
+  var isServed = function (h) { return h.entityId && m.servedIds[h.entityId]; };
+  add(m.households.filter(function (h) { return !isServed(h); }), "--enum");
+  add(m.households.filter(isServed), "--dist");
+  add(m.absents, "--absent");
+  add(m.routines, "--routine");
+  // Above the northernmost household of the place, so as not to hide the points.
+  var named = MAP.labels ? Object.keys(places).map(function (k) {
+    var s = places[k]; return { name: k, lat: s[0], lon: s[1] / s[2] };
+  }) : [];
+  drawMap({ features: features, places: named });
+  document.getElementById("gps-warn").textContent = features.length ? "" : "No GPS position in these submissions.";
+}
+
+/* =================================================================== render == */
+
+function render() {
+  var rows = items.filter(inScope);
+  var m = metrics(rows);
+  var tile = function (k, v, n, c) {
+    return '<div class="tile" style="--c:var(' + c + ')"><div class="k">' + k + '</div><div class="v">' + v +
+      '</div><div class="n">' + (n || "") + "</div></div>";
+  };
+  document.getElementById("tiles").innerHTML =
+    tile("Households enumerated", m.enumerated, m.netsNeeded + " nets needed", "--enum") +
+    tile("Households served", m.served, m.netsGiven + " nets distributed", "--dist") +
+    tile("Absent / refused", m.absent + " / " + m.refused, "to revisit", "--absent") +
+    tile("Served by routine", m.routine, "already had nets", "--routine");
+
+  var groups = {};
+  rows.forEach(function (r) {
+    var k = r.orgUnitName || "(unknown)";
+    (groups[k] = groups[k] || []).push(r);
+  });
+  var names = Object.keys(groups).sort();
+  document.getElementById("table").innerHTML =
+    "<tr><th>Health facility</th><th>Enum.</th><th>Served</th><th>Nets</th><th>Abs./ref.</th></tr>" +
+    names.map(function (n) {
+      var g = metrics(groups[n]);
+      return "<tr><td>" + escapeHtml(n) + "</td><td>" + g.enumerated + "</td><td>" + g.served +
+        "</td><td>" + g.netsGiven + "</td><td>" + (g.absent + g.refused) + "</td></tr>";
+    }).join("") +
+    (names.length ? "" : '<tr><td colspan="5">Nothing recorded ' + (scope === "today" ? "today" : "yet") + ".</td></tr>");
+
+  document.getElementById("where").textContent =
+    (orgUnit && orgUnit.name ? orgUnit.name + " · " : "") + (scope === "today" ? "Today, " + TODAY : "Whole campaign") +
+    " · data on this phone";
+  document.getElementById("warn").textContent = demo ? "Demo data: the IASO app bridge is not available here." : "";
+  renderMap(m);
+}
+
+function escapeHtml(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+
+document.getElementById("b-today").onclick = function () { scope = "today"; this.className = "on"; document.getElementById("b-all").className = ""; render(); };
+document.getElementById("b-all").onclick = function () { scope = "all"; this.className = "on"; document.getElementById("b-today").className = ""; render(); };
+
+// The app calls document.onBack() on the back button: return true to stay in the report.
+document.onBack = function () { if (scope !== "today") { document.getElementById("b-today").click(); return true; } return false; };
+
+render();
+</script>
+</body>
+</html>

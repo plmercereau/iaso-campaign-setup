@@ -1,0 +1,1545 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Worker attendance and payment</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-1: #fcfcfb;
+    --page: #f9f9f7;
+    --text-primary: #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted: #898781;
+    --grid: #e1e0d9;
+    --axis: #c3c2b7;
+    --border: rgba(11, 11, 11, 0.10);
+    --row-hover: #f2f1ea;
+    --group-bg: #f2f1ea;
+    --sunday: rgba(0, 0, 0, .025);
+    /* Role colours: CONFIG.roles[...].color may name any of these. */
+    --lead: #c2577a;
+    --enum: #2a78d6;
+    --dist: #1baf7a;
+    --supervision: #c8862a;
+    --other: #8a6bbf;
+    --critical: #d03b3b;
+    --absent: #b9b7ae;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface-1: #20201e;
+      --page: #161615;
+      --text-primary: #ecebe6;
+      --text-secondary: #b9b8b1;
+      --text-muted: #8d8c86;
+      --grid: #34332f;
+      --axis: #4a4943;
+      --border: rgba(255, 255, 255, 0.12);
+      --row-hover: #2a2a27;
+      --group-bg: #2a2a27;
+      --sunday: rgba(255, 255, 255, .03);
+      --lead: #d67a98;
+      --enum: #5b9ce6;
+      --dist: #3cc493;
+      --supervision: #d9a04c;
+      --other: #a68bd6;
+      --critical: #ec6a6a;
+      --absent: #6e6d66;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--text-primary);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  .sub { color: var(--text-secondary); font-size: 13px; margin-top: 2px; }
+
+  header {
+    padding: 16px 20px;
+    background: var(--surface-1);
+    border-bottom: 1px solid var(--border);
+  }
+  main { padding: 16px 20px 32px; }
+
+  /* --- filters --- */
+  .filters {
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end;
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 8px; padding: 12px; margin-bottom: 16px;
+  }
+  #level-filters { display: contents; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
+  select, input[type="date"], input[type="search"], button {
+    font: inherit; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--axis); border-radius: 6px; padding: 6px 8px; min-height: 32px;
+  }
+  select { max-width: 220px; }
+  button { cursor: pointer; }
+  button:hover { background: var(--grid); }
+  button.ghost { border-color: var(--border); color: var(--text-secondary); }
+  button.primary { border-color: var(--axis); font-weight: 600; }
+  .spacer { flex: 1; }
+  .check { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-secondary); min-height: 32px; }
+  .check label { text-transform: none; font-size: 13px; color: var(--text-secondary); letter-spacing: 0; }
+
+  /* --- tiles --- */
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tile {
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 8px; padding: 12px 14px;
+  }
+  .tile .k { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
+  .tile .v { font-size: 26px; font-weight: 600; margin-top: 4px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .tile .n { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+
+  .card {
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 8px; padding: 12px; margin-bottom: 16px;
+  }
+  .card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .card-head h2 { font-size: 13px; margin: 0; font-weight: 600; }
+
+  /* --- calendar --- */
+  .cal-wrap { overflow: auto; max-height: 70vh; border: 1px solid var(--grid); border-radius: 6px; }
+  table.cal { border-collapse: separate; border-spacing: 0; font-size: 13px; }
+  table.cal th, table.cal td { padding: 0; }
+
+  /* The first column and the header stay visible: over a campaign of several
+     weeks, a name scrolled out of view makes the grid unreadable. */
+  .cal .w {
+    position: sticky; left: 0; z-index: 2;
+    background: var(--surface-1); border-right: 1px solid var(--grid);
+    min-width: 250px; max-width: 250px; width: 250px;
+    text-align: left; padding: 4px 8px;
+  }
+  .cal thead th { position: sticky; z-index: 3; background: var(--surface-1); }
+  .cal thead tr.months th { top: 0; height: 22px; }
+  .cal thead tr.days th { top: 22px; height: 34px; }
+  .cal thead th.w { z-index: 4; }
+  .cal thead tr.days th { border-bottom: 1px solid var(--axis); }
+  .cal thead tr.months th.mo {
+    font-size: 11px; color: var(--text-secondary); font-weight: 600;
+    text-align: left; padding-left: 4px; border-bottom: 1px solid var(--grid);
+    border-left: 1px solid var(--grid);
+  }
+  .cal th.d {
+    width: 26px; min-width: 26px;
+    font-weight: 500; color: var(--text-secondary);
+    border-left: 1px solid var(--grid);
+  }
+  .cal th.d .dn { font-size: 11px; line-height: 1.2; }
+  .cal th.d .dw { font-size: 9px; color: var(--text-muted); text-transform: uppercase; }
+  .cal th.d.sun { background: var(--grid); }
+  .cal .tot {
+    position: sticky; right: 0; z-index: 2; background: var(--surface-1);
+    min-width: 56px; text-align: right; padding: 4px 8px;
+    border-left: 1px solid var(--axis); font-variant-numeric: tabular-nums;
+  }
+  .cal thead th.tot { z-index: 4; font-size: 11px; color: var(--text-secondary);
+    text-transform: uppercase; letter-spacing: .04em; }
+
+  .cal td.d { text-align: center; border-left: 1px solid var(--grid); border-bottom: 1px solid var(--grid); height: 26px; }
+  .cal tr.worker td { border-bottom: 1px solid var(--grid); }
+  .cal tr.worker:hover td, .cal tr.worker:hover td.w, .cal tr.worker:hover td.tot { background: var(--row-hover); }
+  .cal tr.worker td.w .nm { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cal tr.worker td.w .rl { font-size: 11px; color: var(--text-secondary); }
+  .cal tr.worker.unlinked td.w .nm { color: var(--critical); }
+  .cal tr.worker td.tot { font-weight: 600; }
+  .cal tr.worker td.tot.zero { color: var(--text-muted); font-weight: 400; }
+
+  /* Attendance mark: filled = day validated by the supervisor, outline = service
+     declared but not validated. The colour carries the role. */
+  .mk { display: inline-block; width: 13px; height: 13px; border-radius: 3px; vertical-align: middle; }
+  .mk.full { background: var(--c); }
+  .mk.open { border: 1.5px solid var(--c); background: transparent; }
+  .mk.no { width: 9px; height: 2px; border-radius: 1px; background: var(--absent); }
+  .mk.elsewhere { outline: 1.5px dotted var(--critical); outline-offset: 1px; }
+
+  .cal tr.grp td {
+    background: var(--group-bg); border-bottom: 1px solid var(--axis); border-top: 1px solid var(--axis);
+    font-weight: 600; height: 28px;
+  }
+  .cal tr.grp td.w { background: var(--group-bg); }
+  .cal tr.grp td.tot { background: var(--group-bg); }
+  .cal tr.grp td.d { font-size: 11px; font-weight: 500; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+  .cal tr.grp .meta { font-weight: 400; font-size: 11px; color: var(--text-secondary); }
+  .cal tfoot td {
+    position: sticky; bottom: 0; z-index: 2;
+    background: var(--surface-1); border-top: 1px solid var(--axis);
+    font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-secondary);
+    height: 26px; text-align: center;
+  }
+  .cal tfoot td.w { z-index: 3; font-size: 12px; color: var(--text-primary); font-weight: 600; }
+  .cal tfoot td.tot { z-index: 3; font-weight: 700; color: var(--text-primary); font-size: 13px; }
+  .cal td.d.sun { background: var(--sunday); }
+
+  .empty { color: var(--text-muted); padding: 32px; text-align: center; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-secondary); margin-top: 10px; align-items: center; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+
+  /* --- error box --- */
+  .panel {
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 8px; padding: 24px; max-width: 640px; margin: 40px auto; text-align: center;
+  }
+  .panel h2 { margin: 0 0 8px; font-size: 16px; color: var(--critical); }
+  .panel p { color: var(--text-secondary); margin: 0 0 16px; }
+  .panel code { font-size: 12px; background: var(--grid); padding: 2px 5px; border-radius: 4px; word-break: break-word; }
+  .hidden { display: none !important; }
+  .warn { color: var(--critical); font-size: 12px; }
+
+  /* --- phone width --- */
+  @media (max-width: 600px) {
+    header { padding: 12px 16px; }
+    main { padding: 12px 16px 24px; }
+    .filters .field { flex: 1 1 140px; }
+    .filters select, .filters input[type="date"], .filters input[type="search"] { max-width: none; width: 100%; }
+    .cal .w { min-width: 140px; max-width: 140px; width: 140px; }
+    .tile .v { font-size: 22px; }
+  }
+
+  /* --- print: the grid on paper, without the controls --- */
+  @page { size: landscape; margin: 10mm; }
+  @media print {
+    :root {
+      color-scheme: light;
+      --surface-1: #fff; --page: #fff; --text-primary: #000; --text-secondary: #333; --text-muted: #666;
+      --grid: #ddd; --axis: #999; --border: #ccc; --group-bg: #f0f0f0; --sunday: #f7f7f7;
+    }
+    .filters, #t-export, .panel button { display: none !important; }
+    header, main { padding: 8px 0; }
+    .card, .tile { break-inside: avoid; }
+    .cal-wrap { max-height: none; overflow: visible; border: 0; }
+    .cal .w, .cal .tot, .cal thead th, .cal tfoot td { position: static; }
+    .mk { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1 id="title">Worker attendance and payment</h1>
+  <div class="sub" id="subtitle">Loading data…</div>
+</header>
+
+<main>
+  <!-- error box: configuration missing, not logged in, API or decoding error -->
+  <div id="error" class="panel hidden">
+    <h2 id="error-title"></h2>
+    <p id="error-msg"></p>
+    <button id="error-retry">Retry</button>
+  </div>
+
+  <div id="app" class="hidden">
+    <div class="filters">
+      <div class="field">
+        <label for="f-from">From</label>
+        <input type="date" id="f-from" />
+      </div>
+      <div class="field">
+        <label for="f-to">To</label>
+        <input type="date" id="f-to" />
+      </div>
+      <div class="field">
+        <label>&nbsp;</label>
+        <button class="ghost" id="f-all">Whole period</button>
+      </div>
+      <!-- one select per CONFIG.levels entry, filled at start-up -->
+      <div id="level-filters"></div>
+      <div class="field">
+        <label for="f-ou">Worker's unit</label>
+        <select id="f-ou"><option value="">All</option></select>
+      </div>
+      <div class="field">
+        <label for="f-role">Role</label>
+        <select id="f-role"><option value="">All</option></select>
+      </div>
+      <div class="field">
+        <label for="f-q">Search</label>
+        <input type="search" id="f-q" placeholder="Name, phone, ID number" />
+      </div>
+      <div class="field">
+        <label for="f-count">Day counted</label>
+        <select id="f-count">
+          <option value="done">Service declared</option>
+          <option value="validated">Validated by the supervisor</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>&nbsp;</label>
+        <div class="check">
+          <input type="checkbox" id="f-hide" />
+          <label for="f-hide">Hide absent workers</label>
+        </div>
+      </div>
+      <div class="spacer"></div>
+      <div class="field">
+        <label>&nbsp;</label>
+        <button class="ghost" id="f-reset">Reset</button>
+      </div>
+    </div>
+
+    <div class="tiles" id="tiles"></div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Attendance calendar</h2>
+        <div class="spacer"></div>
+        <span id="cal-note" class="warn"></span>
+        <span id="pay-note" class="warn"></span>
+        <button class="primary" id="t-export">Download the payment sheet (Excel)</button>
+      </div>
+      <div class="cal-wrap" id="cal-wrap">
+        <table class="cal" id="cal">
+          <thead></thead>
+          <tbody></tbody>
+          <tfoot></tfoot>
+        </table>
+      </div>
+      <div class="legend" id="legend"></div>
+    </div>
+  </div>
+</main>
+
+<script type="module">
+import { parquetReadObjects } from 'https://cdn.jsdelivr.net/npm/hyparquet@1.26.2/+esm';
+import { compressors } from 'https://cdn.jsdelivr.net/npm/hyparquet-compressors@1.1.1/+esm';
+
+/* ======================================================== configuration ==
+   Everything a campaign must adapt is in this block (look for ADAPT). The rest
+   of the page reads the forms of the kit: worker registration (entity "Worker")
+   and daily attendance (follow-up of that entity). */
+const CONFIG = {
+  // ADAPT: page title, also used in the payment sheet header.
+  title: 'Worker attendance and payment',
+
+  // ADAPT: IASO numeric ids of the two forms created during the setup.
+  forms: {
+    registration: null, // worker registration (entity "Worker")
+    attendance: null,   // daily attendance, follow-up of the worker entity
+  },
+
+  // ADAPT: org unit type names, top to bottom, exactly as in the account. Each
+  // one gets a filter and a column in the payment sheet. A type missing from
+  // the pyramid leaves its filter empty and its column blank.
+  levels: ['Region', 'District', 'Health facility'],
+
+  // ADAPT: currency code shown in headers, e.g. 'XOF' gives "Amount (XOF)".
+  currency: '',
+  numberLocale: 'en',
+
+  // ADAPT: one entry per role code of the registration form. `color` is a CSS
+  // colour or one of the variables of the <style> block (--lead, --enum,
+  // --dist, --supervision, --other). Rates are per day; the one-off allowance
+  // is paid once per worker. A role with both at 0 is "without rate": its
+  // workers are listed in the payment sheet with amount 0 and an observation.
+  roles: {
+    team_leader:             { label: 'Team leader',             color: '--lead',        dailyRate: 0, oneOffAllowance: 0 },
+    enumeration_agent:       { label: 'Enumeration agent',       color: '--enum',        dailyRate: 0, oneOffAllowance: 0 },
+    distribution_agent:      { label: 'Distribution agent',      color: '--dist',        dailyRate: 0, oneOffAllowance: 0 },
+    distribution_data_agent: { label: 'Distribution data agent', color: '--dist',        dailyRate: 0, oneOffAllowance: 0 },
+    community_health_worker: { label: 'Community health worker', color: '--other',       dailyRate: 0, oneOffAllowance: 0 },
+    site_communicator:       { label: 'Site communicator',       color: '--other',       dailyRate: 0, oneOffAllowance: 0 },
+    crowd_manager:           { label: 'Crowd manager',           color: '--other',       dailyRate: 0, oneOffAllowance: 0 },
+    stock_manager:           { label: 'Stock manager',           color: '--other',       dailyRate: 0, oneOffAllowance: 0 },
+    handler:                 { label: 'Handler',                 color: '--other',       dailyRate: 0, oneOffAllowance: 0 },
+    supervisor_region:       { label: 'Region supervisor',       color: '--supervision', dailyRate: 0, oneOffAllowance: 0 },
+    supervisor_district:     { label: 'District supervisor',     color: '--supervision', dailyRate: 0, oneOffAllowance: 0 },
+    trainer:                 { label: 'Trainer',                 color: '--supervision', dailyRate: 0, oneOffAllowance: 0 },
+  },
+
+  // ADAPT: what the one-off allowance is (column header in the payment sheet).
+  oneOffAllowanceLabel: 'Transport (once)',
+
+  // ADAPT: ILLUSTRATIVE VALUES ONLY, replace with the mobile money operator's
+  // table. [minimum amount, maximum amount, withdrawal fee, transfer fee].
+  // Amounts below the first minimum pay no fee; amounts above the last maximum
+  // get the last fees and an observation. [] = no fees.
+  mobileMoneyFees: [
+    [1, 4999, 50, 0],
+    [5000, 19999, 100, 0],
+    [20000, 49999, 250, 0],
+    [50000, 99999, 500, 0],
+    [100000, 499999, 1000, 0],
+    [500000, 1000000, 2500, 0],
+  ],
+  // ADAPT: true = no mobile money fees (cash payment, or fees paid elsewhere). The table
+  // above is then ignored: turn fees off here rather than deleting its rows.
+  noFees: false,
+
+  // ADAPT: null = no cap, or the maximum number of days paid per worker over
+  // the period of a payment sheet (an observation flags the capped workers).
+  maxDaysPaid: null,
+};
+
+// Display guard: beyond this, the grid becomes unreadable and heavy. Totals and
+// the export are still computed on the whole selection.
+const MAX_COLUMNS = 120;
+
+/* ========================================================== derived config == */
+
+const num = v => (Number.isFinite(Number(v)) ? Number(v) : 0);
+
+// Read at call time, so the values can be changed in the console (or a test).
+const levelDefs = () => CONFIG.levels.map((type, i) => ({ key: `l${i}`, type, label: type }));
+
+const ROLE_UNKNOWN = '(role not set)';
+// The empty role is a value like any other in the filter: without this marker
+// it would share the '' value of the "All" option and could not be selected.
+const ROLE_EMPTY = '__no_role__';
+const roleLabel = code => (code ? (CONFIG.roles[code]?.label
+  || code.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())) : ROLE_UNKNOWN);
+const roleColor = code => {
+  const c = CONFIG.roles[code]?.color || '--other';
+  return c.startsWith('--') ? `var(${c})` : c;
+};
+
+/** [label, daily rate, one-off allowance] per configured role: the "Rates" sheet. */
+const rateRows = () => Object.entries(CONFIG.roles)
+  .map(([code, r]) => [r.label || roleLabel(code), num(r.dailyRate), num(r.oneOffAllowance)]);
+
+/** The fee table sorted by minimum: the approximate VLOOKUP of the workbook needs it. */
+const feeTable = () => (CONFIG.noFees ? [] : CONFIG.mobileMoneyFees || [])
+  .map(t => [num(t[0]), num(t[1]), num(t[2]), num(t[3])])
+  .sort((a, b) => a[0] - b[0]);
+const feeCeiling = () => {
+  const t = feeTable();
+  return t.length ? t[t.length - 1][1] : Infinity;
+};
+
+const maxDaysPaid = () => {
+  const v = CONFIG.maxDaysPaid;
+  if (v == null || v === '' || !Number.isFinite(Number(v))) return null;
+  return Math.max(0, Math.floor(Number(v)));
+};
+
+const withCurrency = s => (CONFIG.currency ? `${s} (${CONFIG.currency})` : s);
+
+/* ================================================================= api ==
+   Served by IASO (/pages/<slug>/), the page calls the API on its own domain with
+   the session cookie of the logged-in user: no token in the page. */
+
+class ApiError extends Error {
+  constructor(kind, message) { super(message); this.kind = kind; }
+}
+
+function url(path, query = {}) {
+  const u = new URL(path, location.origin);
+  for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
+  return u.toString();
+}
+
+async function fetchParquet(path, query, columns) {
+  let res;
+  try {
+    res = await fetch(url(path, query), { credentials: 'include' });
+  } catch (e) {
+    throw new ApiError('network', `Cannot reach the IASO API: ${e.message}`);
+  }
+  if (res.status === 401 || res.status === 403) throw new ApiError('auth', `HTTP ${res.status}`);
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try { detail = (await res.json()).error || detail; } catch { /* body is not JSON */ }
+    throw new ApiError(res.status === 409 ? 'query' : 'network', `${path}: ${detail}`);
+  }
+  const buf = await res.arrayBuffer();
+  try {
+    return await parquetReadObjects({ file: buf, compressors, columns });
+  } catch (e) {
+    throw new ApiError('decode', `Unreadable parquet (${path}): ${e.message}`);
+  }
+}
+
+// Both forms are read without a column list: they are small, and their fields
+// may change from one form version to the next. Pinning the list here would
+// break the page at the next form change.
+const fetchRegistrations = () => fetchParquet('/api/instances/',
+  { form_ids: CONFIG.forms.registration, parquet: 'true' });
+
+const fetchAttendance = () => fetchParquet('/api/instances/',
+  { form_ids: CONFIG.forms.attendance, parquet: 'true' });
+
+const fetchHierarchy = () => fetchParquet('/api/orgunits/',
+  { parquet: 'true', order: 'id' },
+  ['org_unit_id', 'org_unit_name', 'org_unit_type_name', 'org_unit_parent_id', 'org_unit_version_id']);
+
+/* =============================================================== cache ==
+   The API sends neither ETag nor Cache-Control: the cache is in the page. Only
+   the hierarchy is cached; attendance changes all the time and is read again
+   at every load. IndexedDB is shared by every page of the IASO server, so the
+   key includes the page path. */
+
+const DB_NAME = 'iaso-attendance';
+const STORE = 'kv';
+const DAY_MS = 24 * 60 * 60 * 1000;
+const hierarchyKey = () => `hierarchy:${location.pathname || ''}`;
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const rq = indexedDB.open(DB_NAME, 1);
+    rq.onupgradeneeded = () => rq.result.createObjectStore(STORE);
+    rq.onsuccess = () => resolve(rq.result);
+    rq.onerror = () => reject(rq.error);
+  });
+}
+
+async function cacheGet(key) {
+  try {
+    const db = await openDb();
+    return await new Promise((resolve, reject) => {
+      const rq = db.transaction(STORE, 'readonly').objectStore(STORE).get(key);
+      rq.onsuccess = () => resolve(rq.result);
+      rq.onerror = () => reject(rq.error);
+    });
+  } catch { return undefined; } // an unavailable cache must never block the page
+}
+
+async function cacheSet(key, value) {
+  try {
+    const db = await openDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      tx.objectStore(STORE).put(value, key);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch { /* quota full or private mode: carry on without cache */ }
+}
+
+/* =========================================================== hierarchy == */
+
+/** Index org_unit_id → { l0, l1, … } (one entry per CONFIG.levels), resolved by
+ *  type while walking up the parents. The level_N columns of the parquet are
+ *  positional: relying on them would give wrong aggregates. */
+function buildHierarchy(rows) {
+  const levels = levelDefs();
+  const byId = new Map();
+  for (const r of rows) {
+    byId.set(Number(r.org_unit_id), {
+      id: Number(r.org_unit_id),
+      name: r.org_unit_name || '',
+      type: r.org_unit_type_name || '',
+      parent: r.org_unit_parent_id == null ? null : Number(r.org_unit_parent_id),
+    });
+  }
+  const resolved = new Map();
+  const resolve = id => {
+    if (resolved.has(id)) return resolved.get(id);
+    let node = byId.get(id);
+    const out = { known: !!node };
+    for (const l of levels) out[l.key] = null;
+    const seen = new Set(); // guard: a loop in the parents must not freeze the page
+    while (node && !seen.has(node.id)) {
+      seen.add(node.id);
+      const lvl = levels.find(l => l.type === node.type);
+      if (lvl && !out[lvl.key]) out[lvl.key] = { id: node.id, name: node.name };
+      node = node.parent == null ? null : byId.get(node.parent);
+    }
+    resolved.set(id, out);
+    return out;
+  };
+  return {
+    version: rows.length ? Number(rows[0].org_unit_version_id) : 0,
+    byId,
+    resolve,
+    unitsOfLevel(index) {
+      const type = levels[index].type;
+      const out = [];
+      for (const n of byId.values()) if (n.type === type) out.push(n);
+      return out.sort((a, b) => a.name.localeCompare(b.name));
+    },
+  };
+}
+
+/* =============================================================== model == */
+
+const id = v => (v == null ? null : Number(v));
+const str = v => (v == null ? '' : String(v).trim());
+const isYes = v => /^(yes|oui|1|true)$/i.test(str(v));
+
+/** Form dates are 'YYYY-MM-DD' strings, sometimes empty; we then fall back on
+ *  the time the form was filled in on the device. */
+function day(formDate, createdAt) {
+  const s = str(formDate);
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  if (createdAt == null) return null;
+  const d = createdAt instanceof Date ? createdAt : new Date(Number(createdAt));
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+}
+
+const ts = v => {
+  if (v == null) return 0;
+  const d = v instanceof Date ? v : new Date(Number(v));
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+};
+
+// Field names are those of the kit XLSForms: keep them in sync with the forms.
+function normalize(regRows, attRows, hierarchy) {
+  const geoOf = ouId => {
+    const g = ouId == null ? null : hierarchy.resolve(ouId);
+    return g?.known ? g : null;
+  };
+
+  // One worker = one entity. If the entity has several registrations (a
+  // correction, a change of role), the most recent one wins.
+  const workers = new Map();
+  for (const r of regRows) {
+    if (r.iaso_subm_deleted === true) continue;
+    const entity = id(r.iaso_subm_entity_id);
+    if (entity == null) continue; // without an entity, no attendance can be linked to it
+    const ou = id(r.iaso_subm_org_unit_id);
+    const w = {
+      entity,
+      regId: Number(r.iaso_subm_id),
+      regAt: ts(r.iaso_subm_source_created_at) || ts(r.iaso_subm_created_at),
+      name: str(r.full_name) || `(entity ${entity})`,
+      role: str(r.role),
+      phone: str(r.phone),
+      idNumber: str(r.id_number) || str(r.id_number_clean),
+      sex: str(r.sex).toUpperCase(),
+      ou,
+      ouName: str(r.iaso_subm_org_unit_name) || '(unknown unit)',
+      geo: geoOf(ou),
+      known: true,
+      days: new Map(),
+    };
+    const prev = workers.get(entity);
+    if (!prev || w.regAt >= prev.regAt) workers.set(entity, w);
+  }
+
+  // Orphan attendance is not dropped: a worker recorded without being
+  // registered is precisely what must be seen to correct the data entry.
+  for (const r of attRows) {
+    if (r.iaso_subm_deleted === true) continue;
+    const entity = id(r.iaso_subm_entity_id);
+    const ou = id(r.iaso_subm_org_unit_id);
+    const a = {
+      entity,
+      ou,
+      ouName: str(r.iaso_subm_org_unit_name) || '(unknown unit)',
+      geo: geoOf(ou),
+      day: day(r.service_date, r.iaso_subm_source_created_at),
+      done: isYes(r.service_done),
+      validated: isYes(r.day_validated),
+      supervisor: str(r.supervisor_name),
+    };
+    if (entity == null) continue;
+    if (!workers.has(entity)) {
+      workers.set(entity, {
+        entity, regId: null, regAt: 0,
+        name: '(unregistered worker)',
+        role: '', phone: '', idNumber: '', sex: '',
+        ou, ouName: a.ouName, geo: a.geo, known: false,
+        days: new Map(),
+      });
+    }
+    const w = workers.get(entity);
+    if (!a.day) continue;
+    // Several submissions for the same day make one day: the maximum wins,
+    // otherwise a resubmission would split the payment.
+    const prev = w.days.get(a.day);
+    const cell = {
+      day: a.day,
+      done: a.done || !!prev?.done,
+      validated: a.validated || !!prev?.validated,
+      count: (prev?.count || 0) + 1,
+      ous: prev?.ous || new Set(),
+      supervisor: a.supervisor || prev?.supervisor || '',
+    };
+    if (a.ou != null) cell.ous.add(a.ou);
+    w.days.set(a.day, cell);
+  }
+  return { workers: [...workers.values()] };
+}
+
+/* ------------------------------------------------------------- filters --- */
+
+function matchesGeo(w, f) {
+  for (let i = 0; i < f.levels.length; i++) {
+    if (f.levels[i] != null && w.geo?.[`l${i}`]?.id !== f.levels[i]) return false;
+  }
+  if (f.ou && w.ou !== f.ou) return false;
+  return true;
+}
+
+function matchesQuery(w, q) {
+  if (!q) return true;
+  const hay = `${w.name} ${w.phone} ${w.idNumber} ${roleLabel(w.role)} ${w.ouName}`.toLowerCase();
+  return hay.includes(q);
+}
+
+/** A worker restricted to the period: days outside the bounds are dropped
+ *  before any count, so the export cannot differ from the screen. */
+function scopeWorker(w, f) {
+  const days = [];
+  for (const c of w.days.values()) {
+    if (f.from && c.day < f.from) continue;
+    if (f.to && c.day > f.to) continue;
+    days.push(c);
+  }
+  days.sort((a, b) => a.day.localeCompare(b.day));
+  const byDay = new Map(days.map(c => [c.day, c]));
+  const done = days.filter(c => c.done).length;
+  const validated = days.filter(c => c.done && c.validated).length;
+  // The one-off allowance belongs to the first validated day, all dates
+  // included: two sheets on different periods never pay it twice.
+  let firstValidatedDay = null;
+  for (const c of w.days.values()) {
+    if (c.done && c.validated && (!firstValidatedDay || c.day < firstValidatedDay)) firstValidatedDay = c.day;
+  }
+  const allowanceDue = firstValidatedDay != null && byDay.get(firstValidatedDay)?.validated === true;
+  return { ...w, byDay, done, validated, firstValidatedDay, allowanceDue,
+           counted: f.count === 'validated' ? validated : done };
+}
+
+function applyFilters(workers, f) {
+  const q = f.q.trim().toLowerCase();
+  return workers
+    .filter(w => matchesGeo(w, f) && matchesQuery(w, q))
+    .map(w => scopeWorker(w, f))
+    .filter(w => (f.hideAbsent ? w.counted > 0 : true))
+    .sort((a, b) => a.ouName.localeCompare(b.ouName) || a.name.localeCompare(b.name));
+}
+
+/* ------------------------------------------------------------- payment --- */
+
+/** Same rule as the workbook formula (approximate VLOOKUP): the bracket used
+ *  is the last one whose minimum does not exceed the amount. */
+function mobileMoneyFee(amount) {
+  let bracket = null;
+  for (const t of feeTable()) if (amount >= t[0]) bracket = t;
+  return { withdrawal: bracket ? bracket[2] : 0, transfer: bracket ? bracket[3] : 0 };
+}
+
+/** Payment always uses the days validated by the supervisor, whatever the
+ *  count shown on screen. */
+function payment(w) {
+  const role = CONFIG.roles[w.role] || null;
+  const rate = num(role?.dailyRate);
+  const fullAllowance = num(role?.oneOffAllowance);
+  const rated = rate > 0 || fullAllowance > 0;
+  const allowance = w.allowanceDue ? fullAllowance : 0;
+  const cap = maxDaysPaid();
+  const paidDays = cap == null ? w.validated : Math.min(w.validated, cap);
+  const amount = rate * paidDays + allowance;
+  const { withdrawal, transfer } = mobileMoneyFee(amount);
+  const observations = [];
+  if (!w.known) observations.push('Attendance without worker registration');
+  if (!rated) observations.push(`Role without rate: ${roleLabel(w.role)}`);
+  if (fullAllowance && !w.allowanceDue) {
+    observations.push(`${CONFIG.oneOffAllowanceLabel} paid in the sheet covering ${w.firstValidatedDay} (first validated day)`);
+  }
+  if (paidDays < w.validated) observations.push(`Paid days capped at ${cap} (${w.validated} validated)`);
+  if (!w.phone) observations.push('Phone missing');
+  if (!w.idNumber) observations.push('ID number missing');
+  if (amount > feeCeiling()) observations.push('Amount above the mobile money fee table');
+  return { rated, rate, allowance, days: w.validated, paidDays, amount, withdrawal, transfer,
+           total: amount + withdrawal + transfer, observations };
+}
+
+/** The lines of the sheet: only workers with at least one validated day in
+ *  the selection have something to receive. */
+const paymentLines = rows => rows.filter(w => w.validated > 0).map(w => ({ w, p: payment(w) }));
+
+/* --------------------------------------------------------------- dates --- */
+
+const addDays = (iso, n) => {
+  const d = new Date(iso + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+
+/** The calendar columns: a continuous range, so that days without activity
+ *  show instead of being hidden between their neighbours. */
+function calendarDays(rows, f) {
+  let min = f.from || null, max = f.to || null;
+  if (!min || !max) {
+    for (const w of rows) for (const d of w.byDay.keys()) {
+      if (!min || d < min) min = d;
+      if (!max || d > max) max = d;
+    }
+  }
+  if (!min || !max || min > max) return { days: [], truncated: 0 };
+  const days = [];
+  for (let d = min; d <= max && days.length < MAX_COLUMNS; d = addDays(d, 1)) days.push(d);
+  const total = Math.round((Date.parse(max) - Date.parse(min)) / DAY_MS) + 1;
+  return { days, truncated: Math.max(0, total - days.length) };
+}
+
+/* =============================================================== state == */
+
+const emptyFilters = () => ({ from: '', to: '', levels: CONFIG.levels.map(() => null), ou: null,
+                              role: '', q: '', count: 'done', hideAbsent: false });
+
+const state = {
+  hierarchy: null,
+  workers: [],
+  filters: emptyFilters(),
+  view: [],
+};
+
+/* ================================================================ view == */
+
+const fmt = new Intl.NumberFormat(CONFIG.numberLocale);
+const int = v => (v == null ? '—' : fmt.format(Math.round(v)));
+const pct = v => (v == null ? '—' : `${(v * 100).toFixed(1)} %`);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const plural = (n, word) => `${int(n)} ${word}${n === 1 ? '' : 's'}`;
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+const dow = iso => new Date(iso + 'T00:00:00Z').getUTCDay();
+
+function renderTiles(rows, days, lines) {
+  const toPay = lines.reduce((s, l) => s + l.p.total, 0);
+  const withoutRate = lines.filter(l => !l.p.rated).length;
+  const present = rows.filter(w => w.counted > 0);
+  const done = rows.reduce((s, w) => s + w.done, 0);
+  const validated = rows.reduce((s, w) => s + w.validated, 0);
+  const facilities = new Set(rows.map(w => w.ou));
+  const unregistered = rows.filter(w => !w.known).length;
+  const active = new Set();
+  for (const w of rows) for (const [d, c] of w.byDay) if (c.done) active.add(d);
+
+  const tiles = [
+    { k: 'Workers', v: int(rows.length), n: unregistered ? `of which ${int(unregistered)} unregistered` : 'registered' },
+    { k: 'Present at least one day', v: int(present.length),
+      n: rows.length ? `${pct(present.length / rows.length)} of the workforce` : '' },
+    { k: 'Days of service declared', v: int(done), n: 'before validation' },
+    { k: 'Days validated', v: int(validated), n: done ? `${pct(validated / done)} of declared days` : 'by the supervisor' },
+    { k: withCurrency('Amount to pay'), v: int(toPay),
+      n: withoutRate ? `${plural(withoutRate, 'worker')} without rate, not counted`
+        : CONFIG.noFees ? 'validated days' : 'validated days, mobile money fees included' },
+    { k: 'Days of activity', v: int(active.size), n: days.length ? `over ${int(days.length)} days shown` : '' },
+    { k: 'Facilities', v: int(facilities.size) },
+  ];
+  document.getElementById('tiles').innerHTML = tiles.map(t => `
+    <div class="tile">
+      <div class="k">${esc(t.k)}</div>
+      <div class="v">${t.v}</div>
+      ${t.n ? `<div class="n">${esc(t.n)}</div>` : ''}
+    </div>`).join('');
+}
+
+/* ------------------------------------------------------------ calendar --- */
+
+/** The content of a cell. A service explicitly declared "no" is not a silent
+ *  absence: it differs from the empty cell. */
+function cellMark(w, cell) {
+  if (!cell) return '';
+  const color = roleColor(w.role);
+  const elsewhere = w.ou != null && cell.ous.size && !cell.ous.has(w.ou);
+  const where = elsewhere ? ' · recorded in another unit' : '';
+  if (!cell.done) {
+    return `<i class="mk no" title="${esc(cell.day)} · service declared as not done"></i>`;
+  }
+  const cls = cell.validated ? 'full' : 'open';
+  const title = `${cell.day} · ${cell.validated ? 'validated' : 'not validated'}`
+    + (cell.supervisor ? ` by ${cell.supervisor}` : '')
+    + (cell.count > 1 ? ` · ${cell.count} submissions` : '') + where;
+  return `<i class="mk ${cls}${elsewhere ? ' elsewhere' : ''}" style="--c:${color}" title="${esc(title)}"></i>`;
+}
+
+const countsDay = c => (state.filters.count === 'validated' ? (c.done && c.validated) : c.done);
+
+function renderCalendar(rows, days) {
+  const table = document.getElementById('cal');
+  const head = table.querySelector('thead');
+  const body = table.querySelector('tbody');
+  const foot = table.querySelector('tfoot');
+
+  if (!rows.length) {
+    head.innerHTML = ''; foot.innerHTML = '';
+    body.innerHTML = `<tr><td class="empty">No worker in the selection.</td></tr>`;
+    return;
+  }
+
+  // Month band: one cell per month, to read the period at a glance.
+  const months = [];
+  for (const d of days) {
+    const key = d.slice(0, 7);
+    if (months.length && months[months.length - 1].key === key) months[months.length - 1].span++;
+    else months.push({ key, span: 1, label: `${MONTHS[Number(key.slice(5, 7)) - 1]} ${key.slice(0, 4)}` });
+  }
+  head.innerHTML = `
+    <tr class="months">
+      <th class="w"></th>
+      ${months.map(m => `<th class="mo" colspan="${m.span}">${esc(m.label)}</th>`).join('')}
+      <th class="tot"></th>
+    </tr>
+    <tr class="days">
+      <th class="w">Worker</th>
+      ${days.map(d => `<th class="d${dow(d) === 0 ? ' sun' : ''}" title="${d}">
+        <div class="dn">${d.slice(8, 10)}</div><div class="dw">${WEEKDAYS[dow(d)]}</div></th>`).join('')}
+      <th class="tot">Days</th>
+    </tr>`;
+
+  // Grouped by the worker's unit, in the order already sorted.
+  const groups = [];
+  for (const w of rows) {
+    const key = w.ou == null ? `n:${w.ouName}` : String(w.ou);
+    if (!groups.length || groups[groups.length - 1].key !== key) {
+      groups.push({ key, name: w.ouName, workers: [] });
+    }
+    groups[groups.length - 1].workers.push(w);
+  }
+
+  const dayCells = counts => days.map(d =>
+    `<td class="d${dow(d) === 0 ? ' sun' : ''}">${counts[d] || ''}</td>`).join('');
+
+  body.innerHTML = groups.map(g => {
+    const perDay = {};
+    for (const w of g.workers) for (const [d, c] of w.byDay) {
+      if (countsDay(c)) perDay[d] = (perDay[d] || 0) + 1;
+    }
+    const sub = g.workers.reduce((s, w) => s + w.counted, 0);
+    const present = g.workers.filter(w => w.counted > 0).length;
+    return `
+      <tr class="grp">
+        <td class="w">${esc(g.name)}
+          <span class="meta">· ${plural(g.workers.length, 'worker')}, ${int(present)} present</span></td>
+        ${dayCells(perDay)}
+        <td class="tot">${int(sub)}</td>
+      </tr>` + g.workers.map(w => `
+      <tr class="worker${w.known ? '' : ' unlinked'}">
+        <td class="w">
+          <span class="nm" title="${esc(w.name)}">${esc(w.name)}</span>
+          <span class="rl" style="color:${roleColor(w.role)}">${esc(roleLabel(w.role))}</span>
+        </td>
+        ${days.map(d => `<td class="d${dow(d) === 0 ? ' sun' : ''}">${cellMark(w, w.byDay.get(d))}</td>`).join('')}
+        <td class="tot${w.counted ? '' : ' zero'}">${int(w.counted)}</td>
+      </tr>`).join('');
+  }).join('');
+
+  const perDay = {};
+  for (const w of rows) for (const [d, c] of w.byDay) {
+    if (countsDay(c)) perDay[d] = (perDay[d] || 0) + 1;
+  }
+  const grand = rows.reduce((s, w) => s + w.counted, 0);
+  foot.innerHTML = `<tr>
+    <td class="w">Total per day</td>
+    ${days.map(d => `<td>${perDay[d] || ''}</td>`).join('')}
+    <td class="tot">${int(grand)}</td>
+  </tr>`;
+}
+
+function renderLegend() {
+  const roles = [...new Set(state.view.map(w => w.role))];
+  document.getElementById('legend').innerHTML = `
+    <span><i class="mk full" style="--c:var(--text-secondary)"></i> Day validated by the supervisor</span>
+    <span><i class="mk open" style="--c:var(--text-secondary)"></i> Service declared, not validated</span>
+    <span><i class="mk no"></i> Service declared as not done</span>
+    <span><i class="mk full elsewhere" style="--c:var(--text-secondary)"></i> Recorded in another unit</span>
+    <span style="color:var(--text-muted)">Colour = role:</span>
+    ${roles.map(r => `<span style="color:${roleColor(r)}"><i class="mk full" style="--c:${roleColor(r)}"></i> ${esc(roleLabel(r))}</span>`).join('')}`;
+}
+
+/* ------------------------------------------------------------- exports --- */
+
+/* An Excel workbook rather than CSV files: the payment sheet and the calendar
+   that justifies it travel in the same file. The xlsx is written by hand: it is
+   a ZIP archive of a few XML files, less code than a spreadsheet library and
+   nothing more to load. */
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) crc = (crc >>> 8) ^ CRC_TABLE[(crc ^ bytes[i]) & 0xff];
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** "Stored" ZIP archive, without compression: Excel opens it as is, and it
+ *  avoids shipping a deflate for a few dozen kilobytes. */
+function zip(files) {
+  const enc = new TextEncoder();
+  const parts = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name);
+    const data = enc.encode(f.xml);
+    const crc = crc32(data);
+
+    const local = new DataView(new ArrayBuffer(30 + name.length));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);       // version needed
+    local.setUint16(8, 0, true);        // method 0 = stored
+    local.setUint16(12, 0x21, true);    // date fixed at 1980-01-01
+    local.setUint32(14, crc, true);
+    local.setUint32(18, data.length, true);
+    local.setUint32(22, data.length, true);
+    local.setUint16(26, name.length, true);
+    const localBytes = new Uint8Array(local.buffer);
+    localBytes.set(name, 30);
+
+    const cen = new DataView(new ArrayBuffer(46 + name.length));
+    cen.setUint32(0, 0x02014b50, true);
+    cen.setUint16(4, 20, true);
+    cen.setUint16(6, 20, true);
+    cen.setUint16(14, 0x21, true);
+    cen.setUint32(16, crc, true);
+    cen.setUint32(20, data.length, true);
+    cen.setUint32(24, data.length, true);
+    cen.setUint16(28, name.length, true);
+    cen.setUint32(42, offset, true);
+    const cenBytes = new Uint8Array(cen.buffer);
+    cenBytes.set(name, 46);
+
+    parts.push(localBytes, data);
+    central.push(cenBytes);
+    offset += localBytes.length + data.length;
+  }
+  const cdSize = central.reduce((s, c) => s + c.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)],
+    { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
+const xmlEsc = s => String(s ?? '').replace(/[&<>"]/g,
+  c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/** A, B … Z, AA, AB …: the calendar sheet goes well beyond column Z. */
+function colName(i) {
+  let s = '';
+  for (i += 1; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + (i - 1) % 26) + s;
+  return s;
+}
+
+/* Styles: yellow title, dark blue header, thin borders, amounts with thousands
+   separators. The indexes of S are the positions in <cellXfs>. */
+const S = { title: 1, header: 2, text: 3, amount: 4, totalLabel: 5, totalAmount: 6,
+            note: 7, rate: 8, obs: 9, feeHeader: 10, fee: 11, rateHeader: 12, center: 13 };
+
+function stylesXml() {
+  // Daily rates read "1,500 XOF/day" (or "1,500/day" without currency).
+  const cur = String(CONFIG.currency || '').replace(/["\\]/g, '');
+  const rateFormat = `#,##0&quot;${cur ? ` ${xmlEsc(cur)}` : ''}/day&quot;`;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="1"><numFmt numFmtId="164" formatCode="${rateFormat}"/></numFmts>
+<fonts count="5">
+<font><sz val="11"/><name val="Calibri"/><family val="2"/></font>
+<font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font>
+<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font>
+<font><i/><sz val="10"/><color rgb="FF595959"/><name val="Calibri"/><family val="2"/></font>
+<font><sz val="11"/><color rgb="FFC00000"/><name val="Calibri"/><family val="2"/></font>
+</fonts>
+<fills count="6">
+<fill><patternFill patternType="none"/></fill>
+<fill><patternFill patternType="gray125"/></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFFFD965"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF002060"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFE5B05E"/><bgColor indexed="64"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFF2F4F1"/><bgColor indexed="64"/></patternFill></fill>
+</fills>
+<borders count="2">
+<border><left/><right/><top/><bottom/><diagonal/></border>
+<border><left style="thin"><color auto="1"/></left><right style="thin"><color auto="1"/></right><top style="thin"><color auto="1"/></top><bottom style="thin"><color auto="1"/></bottom><diagonal/></border>
+</borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="14">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+<xf numFmtId="3" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+<xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1"/>
+<xf numFmtId="3" fontId="1" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1"/>
+<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1"/>
+<xf numFmtId="0" fontId="4" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+<xf numFmtId="0" fontId="1" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+<xf numFmtId="3" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+}
+
+/** A cell is a raw value or { v, f, s }: f = formula without "=", v = value
+ *  already computed, shown even by a reader that does not recalculate, s =
+ *  style index. A number is written as a number, anything else as a string: a
+ *  phone or an ID number written as a number would lose its leading zero. */
+function cellXml(cell, ref) {
+  const c = cell !== null && typeof cell === 'object' ? cell : { v: cell };
+  const s = c.s ? ` s="${c.s}"` : '';
+  const isNum = typeof c.v === 'number' && Number.isFinite(c.v);
+  if (c.f) return `<c r="${ref}"${s}><f>${xmlEsc(c.f)}</f>${isNum ? `<v>${c.v}</v>` : ''}</c>`;
+  if (isNum) return `<c r="${ref}"${s}><v>${c.v}</v></c>`;
+  const text = String(c.v ?? '');
+  if (text === '') return s ? `<c r="${ref}"${s}/>` : '';
+  return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xmlEsc(text)}</t></is></c>`;
+}
+
+function sheetXml({ rows, widths, freeze = { x: 0, y: 1 }, merges = [], heights = {}, landscape = false }) {
+  const body = rows.map((row, r) => {
+    const ht = heights[r + 1] ? ` ht="${heights[r + 1]}" customHeight="1"` : '';
+    const cells = row.map((cell, c) => cellXml(cell, `${colName(c)}${r + 1}`)).join('');
+    return `<row r="${r + 1}"${ht}>${cells}</row>`;
+  }).join('');
+  const cols = widths ? `<cols>${widths.map((w, i) =>
+    `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>` : '';
+  const pane = `<pane ${freeze.x ? `xSplit="${freeze.x}" ` : ''}ySplit="${freeze.y}" `
+    + `topLeftCell="${colName(freeze.x)}${freeze.y + 1}" `
+    + `activePane="${freeze.x ? 'bottomRight' : 'bottomLeft'}" state="frozen"/>`;
+  const mergeXml = merges.length
+    ? `<mergeCells count="${merges.length}">${merges.map(m => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : '';
+  // When printed: all columns on one page width, in landscape.
+  const sheetPr = landscape ? '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' : '';
+  const page = landscape
+    ? '<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>'
+      + '<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>'
+    : '';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${sheetPr}
+<sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews>
+${cols}<sheetData>${body}</sheetData>${mergeXml}${page}</worksheet>`;
+}
+
+const RELS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const DOC_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+function workbook(sheets) {
+  // The header rows repeated at the top of each printed page.
+  const titles = sheets.map((s, i) => (s.printTitles
+    ? `<definedName name="_xlnm.Print_Titles" localSheetId="${i}">'${xmlEsc(s.name)}'!${s.printTitles}</definedName>`
+    : '')).join('');
+  const files = [
+    { name: '[Content_Types].xml', xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}
+</Types>` },
+    { name: '_rels/.rels', xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="${RELS_NS}"><Relationship Id="rId1" Type="${DOC_NS}/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
+    // fullCalcOnLoad: the spreadsheet recalculates everything when opened. The
+    // precomputed values only serve previews that do not run formulas.
+    { name: 'xl/workbook.xml', xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${DOC_NS}">
+<sheets>${sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>
+${titles ? `<definedNames>${titles}</definedNames>` : ''}<calcPr fullCalcOnLoad="1"/></workbook>` },
+    { name: 'xl/_rels/workbook.xml.rels', xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="${RELS_NS}">${sheets.map((s, i) =>
+      `<Relationship Id="rId${i + 1}" Type="${DOC_NS}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="${DOC_NS}/styles" Target="styles.xml"/></Relationships>` },
+    { name: 'xl/styles.xml', xml: stylesXml() },
+  ];
+  sheets.forEach((s, i) => files.push({ name: `xl/worksheets/sheet${i + 1}.xml`, xml: sheetXml(s) }));
+  return zip(files);
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+function download(name, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+/** The filter applied, in words: a printed sheet must say what it covers. */
+function scopeLabel() {
+  const f = state.filters;
+  const name = ouId => state.hierarchy?.byId.get(ouId)?.name || String(ouId);
+  const parts = [];
+  for (const ouId of f.levels) if (ouId != null) parts.push(name(ouId));
+  if (f.ou) parts.push(name(f.ou));
+  if (f.role) parts.push(roleLabel(f.role === ROLE_EMPTY ? '' : f.role));
+  if (f.q.trim()) parts.push(`search "${f.q.trim()}"`);
+  return parts.length ? parts.join(' · ') : 'all units';
+}
+
+const RATES_SHEET = 'Rates';
+const FEES_SHEET = 'Mobile money fees';
+
+/** Sheet 1: the payment sheet. Amounts are formulas that read the "Rates" and
+ *  "Mobile money fees" sheets, so the workbook stays right if a rate or a role
+ *  is corrected by hand. */
+function paymentSheet(rows) {
+  const lines = paymentLines(rows);
+  const { from, to } = periodOf(rows);
+  const FIRST = 6; // Excel row of the first worker
+  const last = FIRST + lines.length - 1;
+  const totalRow = FIRST + lines.length;
+  const rates = rateRows();
+  const fees = feeTable();
+  const cap = maxDaysPaid();
+  // An empty table would give an inverted range that swallows the header row.
+  const ratesRange = rates.length ? `${RATES_SHEET}!$A$2:$C$${rates.length + 1}` : null;
+  const feesRange = fees.length ? `'${FEES_SHEET}'!$A$2:$D$${fees.length + 1}` : null;
+
+  // Column positions: N°, name, role, one per level, then the fixed columns.
+  const keys = ['no', 'name', 'role', ...CONFIG.levels.map((_, i) => `l${i}`),
+    'facility', 'phone', 'idNumber', 'rate', 'allowance', 'days', 'amount', 'withdrawal', 'transfer', 'total', 'obs'];
+  const X = Object.fromEntries(keys.map((k, i) => [k, colName(i)]));
+  const lastCol = colName(keys.length - 1);
+
+  const t = v => ({ v, s: S.text });
+  const m = (f, v) => ({ f, v, s: S.amount });
+  const daysExpr = r => (cap == null ? `${X.days}${r}` : `MIN(${X.days}${r},${cap})`);
+
+  const header = ['N°', 'Name', 'Role', ...CONFIG.levels, "Worker's unit", 'Phone (mobile money)', 'ID number',
+    withCurrency('Daily rate'), withCurrency(CONFIG.oneOffAllowanceLabel), 'Validated days',
+    `${withCurrency('Amount')}\n(daily rate × ${cap == null ? 'validated days' : `MIN(validated days, ${cap})`}`
+      + ` + ${CONFIG.oneOffAllowanceLabel})`,
+    withCurrency('Withdrawal fee'), withCurrency('Transfer fee'),
+    `${withCurrency('Total')}\n(amount + withdrawal fee + transfer fee)`,
+    'Observations'].map(v => ({ v, s: S.header }));
+
+  const body = lines.map(({ w, p }, i) => {
+    const r = FIRST + i;
+    const lookup = (col, v) => (ratesRange ? m(`IFERROR(VLOOKUP(${X.role}${r},${ratesRange},${col},FALSE),0)`, v)
+      : { v, s: S.amount });
+    const fee = (col, v) => (feesRange ? m(`IFERROR(VLOOKUP(${X.amount}${r},${feesRange},${col},TRUE),0)`, v)
+      : { v, s: S.amount });
+    return [
+      { v: i + 1, s: S.center },
+      t(w.name), t(roleLabel(w.role)),
+      ...CONFIG.levels.map((_, li) => t(w.geo?.[`l${li}`]?.name || '')),
+      t(w.ouName), t(w.phone), t(w.idNumber),
+      lookup(2, p.rate),
+      // Paid once: 0 without formula when the worker's first validated day is
+      // not in the period of this sheet.
+      w.allowanceDue ? lookup(3, p.allowance) : { v: 0, s: S.amount },
+      { v: p.days, s: S.center },
+      m(`${X.rate}${r}*${daysExpr(r)}+${X.allowance}${r}`, p.amount),
+      fee(3, p.withdrawal),
+      fee(4, p.transfer),
+      m(`${X.amount}${r}+${X.withdrawal}${r}+${X.transfer}${r}`, p.total),
+      { v: p.observations.join(' · '), s: S.obs },
+    ];
+  });
+
+  // With no line, SUM(L6:L5) would be an inverted range: write 0.
+  const sum = (key, field) => {
+    const v = lines.reduce((s, l) => s + l.p[field], 0);
+    return lines.length
+      ? { f: `SUM(${X[key]}${FIRST}:${X[key]}${last})`, v, s: S.totalAmount }
+      : { v, s: S.totalAmount };
+  };
+  const blank = { v: '', s: S.text };
+  const labelSpan = keys.indexOf('idNumber') - keys.indexOf('name'); // cells after "TOTAL" up to the ID number
+  const total = [
+    blank, { v: 'TOTAL', s: S.totalLabel }, ...Array(labelSpan).fill({ v: '', s: S.totalLabel }),
+    sum('rate', 'rate'), sum('allowance', 'allowance'), sum('days', 'days'), sum('amount', 'amount'),
+    sum('withdrawal', 'withdrawal'), sum('transfer', 'transfer'), sum('total', 'total'), blank,
+  ];
+
+  const period = from ? `from ${from} to ${to}` : 'no day recorded';
+  const notes = [[], [{ s: S.note, v: (CONFIG.currency ? `Amounts in ${CONFIG.currency}. ` : '')
+    + `Amounts are computed by formulas from the sheets "${RATES_SHEET}" (daily rate and one-off allowance per role)`
+    + ` and "${FEES_SHEET}" (fee brackets): correcting a rate, a bracket or a role recalculates the sheet.` }]];
+  if (cap != null) notes.push([{ s: S.note, v: `Paid days are capped at ${cap} per worker over the period.` }]);
+  if (!lines.length) notes.push([{ s: S.note, v: 'No validated day in the selection: nothing to pay.' }]);
+
+  return {
+    name: 'Payment',
+    rows: [
+      [], [],
+      [{ v: 'PAYMENT SHEET', s: S.title }],
+      [{ s: S.note, v: `${CONFIG.title} — ${scopeLabel()} — days validated by the supervisor, ${period}`
+        + ` — ${plural(lines.length, 'worker')} — issued on ${today()}` }],
+      header,
+      ...body,
+      total,
+      ...notes,
+    ],
+    widths: [5.3, 28, 24, ...CONFIG.levels.map(() => 16), 20, 16, 18, 14, 14, 12, 22, 14, 14, 22, 45],
+    heights: { 5: 75 },
+    merges: [`A3:${lastCol}3`, `A4:${lastCol}4`, `${X.name}${totalRow}:${X.idNumber}${totalRow}`],
+    freeze: { x: 0, y: 5 },
+    landscape: true,
+    printTitles: '$5:$5',
+  };
+}
+
+/** Sheet 2: the fee table, as numbers: the approximate VLOOKUPs of the payment
+ *  sheet cannot read amounts typed as text. */
+function feesSheet() {
+  return {
+    name: FEES_SHEET,
+    rows: [
+      [withCurrency('Minimum amount'), withCurrency('Maximum amount'), withCurrency('Withdrawal fee'),
+        withCurrency('Transfer fee')].map(v => ({ v, s: S.feeHeader })),
+      ...feeTable().map(bracket => bracket.map(v => ({ v, s: S.fee }))),
+    ],
+    widths: [19, 21, 19, 19],
+    heights: { 1: 32 },
+  };
+}
+
+/** Sheet 3: the rates per role, read by the "Daily rate" and one-off allowance
+ *  columns of the payment sheet. */
+function ratesSheet() {
+  return {
+    name: RATES_SHEET,
+    rows: [
+      [{ v: 'Role', s: S.rateHeader }, { v: withCurrency('Daily rate'), s: S.rateHeader },
+       { v: withCurrency(CONFIG.oneOffAllowanceLabel), s: S.rateHeader }],
+      ...rateRows().map(([label, rate, allowance]) => [{ v: label, s: S.text },
+        { v: rate, s: S.rate }, { v: allowance, s: S.amount }]),
+    ],
+    widths: [38, 18, 24],
+  };
+}
+
+/** Sheet 4: the calendar, flat, one column per day, to check line by line
+ *  where the paid days (the V) come from. */
+function calendarSheet(rows, days) {
+  const head = ["Worker's unit", 'Full name', 'Role',
+    ...days.map(d => `${d.slice(8, 10)}/${d.slice(5, 7)}`), 'Validated days'].map(v => ({ v, s: S.header }));
+  const body = rows.map(w => [
+    w.ouName, w.name, roleLabel(w.role),
+    ...days.map(d => {
+      const c = w.byDay.get(d);
+      return !c ? '' : !c.done ? 'N' : c.validated ? 'V' : 'S';
+    }),
+    w.validated,
+  ]);
+  return {
+    name: 'Calendar',
+    rows: [head, ...body, [],
+      [{ s: S.note, v: 'V = day validated (paid) · S = service declared, not validated · N = service declared as not done' }]],
+    widths: [22, 28, 22, ...days.map(() => 6), 9],
+    heights: { 1: 30 },
+    freeze: { x: 3, y: 1 },
+  };
+}
+
+const buildWorkbook = (rows, days) => workbook([
+  paymentSheet(rows), feesSheet(), ratesSheet(), calendarSheet(rows, days),
+]);
+
+function exportWorkbook(rows, days) {
+  download(`payment_sheet_${today()}.xlsx`, buildWorkbook(rows, days));
+}
+
+function periodOf(rows) {
+  let from = state.filters.from, to = state.filters.to;
+  if (!from || !to) {
+    for (const w of rows) for (const d of w.byDay.keys()) {
+      if (!from || d < from) from = d;
+      if (!to || d > to) to = d;
+    }
+  }
+  return { from: from || '', to: to || '' };
+}
+
+/* -------------------------------------------------------------- render --- */
+
+/** One select per configured level, created once at start-up. */
+function buildLevelFilters() {
+  document.getElementById('level-filters').innerHTML = levelDefs().map((l, i) => `
+    <div class="field">
+      <label for="f-level-${i}">${esc(l.label)}</label>
+      <select id="f-level-${i}"><option value="">All</option></select>
+    </div>`).join('');
+}
+
+function syncFilterInputs() {
+  const f = state.filters;
+  document.getElementById('f-from').value = f.from;
+  document.getElementById('f-to').value = f.to;
+  document.getElementById('f-q').value = f.q;
+  document.getElementById('f-count').value = f.count;
+  document.getElementById('f-hide').checked = f.hideAbsent;
+
+  // The value is set afterwards: without an option marked `selected`, the
+  // browser would fall back on the first one and the select would show a
+  // filter different from the one actually applied.
+  const fill = (el, units, selected) => {
+    el.innerHTML = `<option value="">All</option>` +
+      units.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('');
+    el.value = selected == null ? '' : String(selected);
+  };
+  const h = state.hierarchy;
+
+  // Cascade: each list only shows the units under the deepest selection above it.
+  f.levels.forEach((selected, i) => {
+    let parent = -1;
+    for (let j = 0; j < i; j++) if (f.levels[j] != null) parent = j;
+    const units = h.unitsOfLevel(i)
+      .filter(u => parent < 0 || h.resolve(u.id)[`l${parent}`]?.id === f.levels[parent]);
+    fill(document.getElementById(`f-level-${i}`), units, selected);
+  });
+
+  // The facilities offered are those where workers actually exist: the full
+  // list of the pyramid would be unmanageable and full of units without a worker.
+  const seen = new Map();
+  for (const w of state.workers) {
+    if (w.ou == null || seen.has(w.ou)) continue;
+    if (!matchesGeo(w, { ...f, ou: null })) continue;
+    seen.set(w.ou, { id: w.ou, name: w.ouName });
+  }
+  fill(document.getElementById('f-ou'),
+    [...seen.values()].sort((a, b) => a.name.localeCompare(b.name)), f.ou);
+
+  const roles = [...new Set(state.workers.map(w => w.role || ROLE_EMPTY))]
+    .sort((a, b) => roleLabel(a).localeCompare(roleLabel(b)));
+  const sel = document.getElementById('f-role');
+  sel.innerHTML = `<option value="">All</option>` +
+    roles.map(r => `<option value="${esc(r)}">${esc(roleLabel(r === ROLE_EMPTY ? '' : r))}</option>`).join('');
+  sel.value = f.role;
+}
+
+function filteredRows() {
+  const f = state.filters;
+  let rows = applyFilters(state.workers, f);
+  if (f.role) rows = rows.filter(w => (w.role || ROLE_EMPTY) === f.role);
+  return rows;
+}
+
+function render() {
+  const f = state.filters;
+  const rows = filteredRows();
+  state.view = rows;
+
+  const { days, truncated } = calendarDays(rows, f);
+  const lines = paymentLines(rows);
+  renderTiles(rows, days, lines);
+  renderCalendar(rows, days);
+  renderLegend();
+
+  document.getElementById('cal-note').textContent = truncated
+    ? `Period truncated: ${truncated} days beyond the ${MAX_COLUMNS} shown are not in the grid. Narrow the dates.`
+    : '';
+  const withoutRate = lines.filter(l => !l.p.rated).length;
+  document.getElementById('pay-note').textContent = withoutRate
+    ? `${plural(withoutRate, 'worker')} with validated days but no rate for the role: amount 0 in the sheet.`
+    : '';
+
+  const { from, to } = periodOf(rows);
+  const total = state.workers.length;
+  document.getElementById('subtitle').textContent =
+    `${plural(rows.length, 'worker')} shown`
+    + (rows.length < total ? ` of ${int(total)}` : '')
+    + (from ? ` — from ${from} to ${to}` : ' — no day recorded');
+}
+
+/* -------------------------------------------------------------- errors --- */
+
+function showError(title, message) {
+  document.getElementById('app').classList.add('hidden');
+  document.getElementById('error').classList.remove('hidden');
+  document.getElementById('error-title').textContent = title;
+  document.getElementById('error-msg').innerHTML = message;
+  document.getElementById('subtitle').textContent = title;
+}
+
+function reportError(e) {
+  console.error(e);
+  if (e.kind === 'config') return showError('Page not configured', e.message);
+  if (e.kind === 'auth') {
+    return showError('Log in to IASO first',
+      `The IASO API refused the request (<code>${esc(e.message)}</code>). Log in to IASO in this browser, `
+      + 'then reload this page. If you are logged in, your account may not have access to these forms.');
+  }
+  if (e.kind === 'query') {
+    return showError('Request refused by the API',
+      `The parquet export rejected a parameter; this is a bug of this page.<br><code>${esc(e.message)}</code>`);
+  }
+  showError('Loading failed', `<code>${esc(e.message)}</code>`);
+}
+
+/* ================================================================ boot == */
+
+async function loadHierarchy() {
+  const key = hierarchyKey();
+  const cached = await cacheGet(key);
+  if (cached && Date.now() - cached.at < DAY_MS) return buildHierarchy(cached.rows);
+  const rows = await fetchHierarchy();
+  await cacheSet(key, { at: Date.now(), rows });
+  return buildHierarchy(rows);
+}
+
+function wireEvents() {
+  const on = (elId, ev, fn) => document.getElementById(elId).addEventListener(ev, fn);
+
+  on('f-from', 'change', e => { state.filters.from = e.target.value; render(); });
+  on('f-to', 'change', e => { state.filters.to = e.target.value; render(); });
+  on('f-all', 'click', () => { state.filters.from = state.filters.to = ''; syncFilterInputs(); render(); });
+  CONFIG.levels.forEach((_, i) => on(`f-level-${i}`, 'change', e => {
+    state.filters.levels[i] = e.target.value ? Number(e.target.value) : null;
+    // The cascade starts again below the changed level.
+    for (let j = i + 1; j < state.filters.levels.length; j++) state.filters.levels[j] = null;
+    state.filters.ou = null;
+    syncFilterInputs(); render();
+  }));
+  on('f-ou', 'change', e => { state.filters.ou = e.target.value ? Number(e.target.value) : null; render(); });
+  on('f-role', 'change', e => { state.filters.role = e.target.value; render(); });
+  on('f-count', 'change', e => { state.filters.count = e.target.value; render(); });
+  on('f-hide', 'change', e => { state.filters.hideAbsent = e.target.checked; render(); });
+
+  let qt;
+  on('f-q', 'input', e => {
+    const v = e.target.value;
+    clearTimeout(qt);
+    qt = setTimeout(() => { state.filters.q = v; render(); }, 200);
+  });
+
+  on('f-reset', 'click', () => {
+    state.filters = emptyFilters();
+    syncFilterInputs(); render();
+  });
+
+  on('t-export', 'click', () => exportWorkbook(state.view, calendarDays(state.view, state.filters).days));
+}
+
+let wired = false;
+
+async function boot() {
+  document.title = CONFIG.title;
+  document.getElementById('title').textContent = CONFIG.title;
+  try {
+    const missing = Object.entries(CONFIG.forms).filter(([, v]) => !v).map(([k]) => k);
+    if (missing.length) {
+      throw new ApiError('config', `Set the IASO form ids in the CONFIG block of this page: `
+        + missing.map(k => `<code>CONFIG.forms.${esc(k)}</code>`).join(', ') + '.');
+    }
+    const [hierarchy, regRows, attRows] = await Promise.all([
+      loadHierarchy(), fetchRegistrations(), fetchAttendance(),
+    ]);
+    state.hierarchy = hierarchy;
+    state.workers = normalize(regRows, attRows, hierarchy).workers;
+    state.filters = emptyFilters();
+
+    document.getElementById('error').classList.add('hidden');
+    document.getElementById('app').classList.remove('hidden');
+    if (!wired) { buildLevelFilters(); wireEvents(); wired = true; }
+    syncFilterInputs();
+    render();
+  } catch (e) {
+    reportError(e);
+  }
+}
+
+document.getElementById('error-retry').addEventListener('click', () => location.reload());
+boot();
+</script>
+</body>
+</html>

@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team attendance</title>
+<!-- Mobile report: runs OFFLINE in the IASO app. No CDN: everything is in this file. -->
+<style>
+  :root { --page: #f7f7f4; --surface: #fff; --text: #1b1b19; --muted: #6b6a65; --border: rgba(0,0,0,.1);
+          --ok: #1baf7a; --pending: #c8862a; --off: #8a8984; --missing: #c2577a; --accent: #2a78d6; --warn: #8a5a00; }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #161615; --surface: #20201e; --text: #ecebe6; --muted: #a3a29b; --border: rgba(255,255,255,.12);
+            --ok: #3cc493; --pending: #d9a04c; --off: #8f8e88; --missing: #d67a98; --accent: #5b9ce6; --warn: #e0b45c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+  header { padding: 12px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+  h1 { font-size: 17px; margin: 0; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .bar { display: flex; gap: 8px; margin-top: 8px; }
+  .bar button { flex: 1; font: inherit; padding: 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+  .bar button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  main { padding: 12px 16px; display: grid; gap: 12px; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--c); border-radius: 8px; padding: 8px 10px; }
+  .tile .k { font-size: 12px; color: var(--muted); }
+  .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; font-variant-numeric: tabular-nums; font-size: 14px; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; vertical-align: top; }
+  th:first-child, td:first-child { text-align: left; }
+  th { font-size: 12px; color: var(--muted); }
+  td .role { display: block; font-size: 12px; color: var(--muted); }
+  .st { display: inline-block; font-size: 12px; font-weight: 600; color: var(--c); }
+  .warn { color: var(--warn); font-size: 13px; }
+  .warn:empty { display: none; }
+  h2 { font-size: 14px; margin: 4px 0 0; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Team attendance</h1>
+  <div class="sub" id="where">…</div>
+  <div class="bar"><button id="b-today" class="on">Today</button><button id="b-all">Whole campaign</button></div>
+</header>
+<main>
+  <div class="warn" id="warn"></div>
+  <section class="tiles" id="tiles"></section>
+  <h2 id="list-title">Workers</h2>
+  <table id="table"></table>
+</main>
+<script>
+/* ============================================================ configuration ==
+   ADAPT: the form_id (settings sheet) of XLSForms 08 and 09, and the role labels (same codes
+   as the role_list of form 08). */
+var FORMS = { worker: "worker_registration", attendance: "daily_attendance" };
+var ROLES = {
+  team_leader: "Team leader", enumeration_agent: "Enumeration agent (data entry)",
+  distribution_agent: "Distribution agent", distribution_data_agent: "Distribution agent (data entry)",
+  community_health_worker: "Community health worker", site_communicator: "Site communicator",
+  crowd_manager: "Crowd manager", stock_manager: "Stock manager", handler: "Handler",
+  supervisor_region: "Regional supervisor", supervisor_district: "District supervisor", trainer: "Trainer / facilitator"
+};
+
+/* =================================================================== bridge ==
+   window.Android is provided by the IASO app. In a desktop browser it is missing: the report
+   then shows demo data, to check the layout without a phone. */
+var bridge = window.Android || null;
+function call(fn) { try { var r = fn(); return typeof r === "string" ? JSON.parse(r) : r; } catch (e) { return null; } }
+
+var FAKE_ITEMS = (function () {
+  var now = Date.now(), items = [], names = [["Amina K.", "team_leader"], ["Paul M.", "distribution_agent"],
+    ["Grace N.", "enumeration_agent"], ["Jean B.", "handler"], ["Esther T.", "distribution_data_agent"]];
+  names.forEach(function (n, i) {
+    items.push({ id: "w" + i, entityId: "e" + i, formFormId: FORMS.worker, orgUnitName: "Facility A",
+      createdAt: now - 5 * 86400000, values: { full_name: n[0], role: n[1] } });
+    for (var d = 0; d < 4; d++) {
+      if (i === 3 && d === 0) continue;                       // not recorded yet today
+      var day = now - d * 86400000;
+      items.push({ id: "a" + i + d, entityId: "e" + i, formFormId: FORMS.attendance, createdAt: day,
+        values: { service_date: day, service_done: i === 4 && d === 1 ? "no" : "yes",
+                  day_validated: i === 2 && d === 0 ? "no" : "yes" } });
+    }
+  });
+  return items;
+})();
+
+/* ===================================================================== data == */
+
+function localDay(d) { var p = function (n) { return (n < 10 ? "0" : "") + n; }; return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()); }
+// Submissions made on this phone: dates in milliseconds. Downloaded submissions: text.
+function dayOf(v) {
+  if (v == null || v === "") return null;
+  if (typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v)) return v.slice(0, 10);
+  var d = new Date(Number(v)); return isNaN(d) ? null : localDay(d);
+}
+var TODAY = localDay(new Date());
+
+var items = bridge ? call(function () { return bridge.loadFormsForForms(FORMS.worker + "," + FORMS.attendance); }) : null;
+var demo = !Array.isArray(items);
+if (demo) items = FAKE_ITEMS;
+var orgUnit = bridge ? call(function () { return bridge.currentOrgUnit(); }) : null;
+
+// One worker per entity (form 08); their days (form 09) share its entityId.
+var workers = {};
+items.forEach(function (r) {
+  if (r.formFormId !== FORMS.worker || !r.entityId) return;
+  var v = r.values || {};
+  workers[r.entityId] = { name: v.full_name || "(no name)", role: ROLES[v.role] || v.role || "", place: r.orgUnitName || "", days: {} };
+});
+items.forEach(function (r) {
+  if (r.formFormId !== FORMS.attendance || !workers[r.entityId]) return;
+  var v = r.values || {}, day = dayOf(v.service_date) || dayOf(r.createdAt);
+  if (!day) return;
+  // The last entry of a day wins (correction made the same day).
+  var prev = workers[r.entityId].days[day];
+  if (!prev || String(r.updatedAt || r.createdAt) >= String(prev.at)) {
+    workers[r.entityId].days[day] = { worked: v.service_done === "yes", validated: v.day_validated === "yes", at: r.updatedAt || r.createdAt };
+  }
+});
+
+var STATUS = {
+  ok: ["Validated", "--ok"], pending: ["To validate", "--pending"], off: ["Did not work", "--off"], missing: ["Not recorded yet", "--missing"]
+};
+function statusOf(d) { return !d ? "missing" : !d.worked ? "off" : d.validated ? "ok" : "pending"; }
+
+var scope = "today";
+var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+
+function render() {
+  var ids = Object.keys(workers).sort(function (a, b) { return workers[a].name.localeCompare(workers[b].name); });
+  var tile = function (k, v, c) { return '<div class="tile" style="--c:var(' + c + ')"><div class="k">' + k + '</div><div class="v">' + v + "</div></div>"; };
+  var table = document.getElementById("table");
+
+  if (scope === "today") {
+    var count = { ok: 0, pending: 0, off: 0, missing: 0 };
+    var rows = ids.map(function (id) { var s = statusOf(workers[id].days[TODAY]); count[s]++; return [id, s]; });
+    // To handle first: not recorded yet, then to validate.
+    var order = { missing: 0, pending: 1, ok: 2, off: 3 };
+    rows.sort(function (a, b) { return order[a[1]] - order[b[1]]; });
+    document.getElementById("tiles").innerHTML =
+      tile("Validated", count.ok, "--ok") + tile("To validate", count.pending, "--pending") +
+      tile("Not recorded yet", count.missing, "--missing") + tile("Did not work", count.off, "--off");
+    document.getElementById("list-title").textContent = "Workers, " + TODAY;
+    table.innerHTML = "<tr><th>Worker</th><th>Today</th></tr>" + rows.map(function (r) {
+      var w = workers[r[0]], s = STATUS[r[1]];
+      return "<tr><td>" + esc(w.name) + '<span class="role">' + esc(w.role) + "</span></td>" +
+        '<td><span class="st" style="--c:var(' + s[1] + ')">' + s[0] + "</span></td></tr>";
+    }).join("");
+  } else {
+    var worked = 0, validated = 0;
+    var rowsAll = ids.map(function (id) {
+      var days = workers[id].days, w = 0, v = 0, last = "";
+      Object.keys(days).forEach(function (d) { if (days[d].worked) { w++; if (days[d].validated) v++; if (d > last) last = d; } });
+      worked += w; validated += v;
+      return "<tr><td>" + esc(workers[id].name) + '<span class="role">' + esc(workers[id].role) + "</span></td><td>" +
+        w + "</td><td>" + v + "</td><td>" + (last ? last.slice(5) : "—") + "</td></tr>";
+    });
+    document.getElementById("tiles").innerHTML =
+      tile("Workers", ids.length, "--accent") + tile("Days validated", validated, "--ok") +
+      tile("Days to validate", worked - validated, "--pending") + tile("Days declared", worked, "--off");
+    document.getElementById("list-title").textContent = "Days per worker";
+    table.innerHTML = "<tr><th>Worker</th><th>Declared</th><th>Validated</th><th>Last</th></tr>" + rowsAll.join("");
+  }
+  if (!ids.length) table.innerHTML += '<tr><td colspan="4">No worker registered on this phone.</td></tr>';
+
+  document.getElementById("where").textContent =
+    (orgUnit && orgUnit.name ? orgUnit.name + " · " : "") + (scope === "today" ? "Today, " + TODAY : "Whole campaign") +
+    " · data on this phone";
+  document.getElementById("warn").textContent = demo ? "Demo data: the IASO app bridge is not available here." : "";
+}
+
+document.getElementById("b-today").onclick = function () { scope = "today"; this.className = "on"; document.getElementById("b-all").className = ""; render(); };
+document.getElementById("b-all").onclick = function () { scope = "all"; this.className = "on"; document.getElementById("b-today").className = ""; render(); };
+document.onBack = function () { if (scope !== "today") { document.getElementById("b-today").click(); return true; } return false; };
+
+render();
+</script>
+</body>
+</html>

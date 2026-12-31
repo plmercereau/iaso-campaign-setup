@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Campaign dashboard</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+  :root {
+    --page: #f7f7f4; --surface: #ffffff; --text: #1b1b19; --muted: #6b6a65; --border: rgba(0, 0, 0, .1);
+    --enum: #2a78d6; --dist: #1baf7a; --absent: #c8862a; --routine: #c2577a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #161615; --surface: #20201e; --text: #ecebe6; --muted: #a3a29b; --border: rgba(255, 255, 255, .12);
+      --enum: #5b9ce6; --dist: #3cc493; --absent: #d9a04c; --routine: #d67a98;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 16px; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 12px; align-items: end; justify-content: space-between; }
+  h1 { font-size: 18px; margin: 0; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+  label { display: grid; gap: 2px; font-size: 12px; color: var(--muted); }
+  input, select, button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+  button { cursor: pointer; }
+  main { padding: 16px; display: grid; gap: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; border-top: 3px solid var(--c, var(--border)); }
+  .tile .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+  .tile .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .n { font-size: 12px; color: var(--muted); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--surface); }
+  .map-card { padding: 0; overflow: hidden; }
+  #map { height: 440px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 8px 12px; font-size: 12px; color: var(--muted); }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  .place { font: 600 12px/1.2 system-ui, sans-serif; color: #1b1b19; background: rgba(255, 255, 255, .85); padding: 1px 5px; border-radius: 4px; white-space: nowrap; pointer-events: none; }
+  #table tbody tr { cursor: pointer; }
+  #table tbody tr:hover td { background: var(--page); }
+  .error { color: #d03b3b; padding: 16px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1 id="title">Campaign dashboard</h1>
+    <div class="sub" id="subtitle">Loading…</div>
+  </div>
+  <div class="filters">
+    <label>From <input type="date" id="f-from"></label>
+    <label>To <input type="date" id="f-to"></label>
+    <label>Group by <select id="f-level"></select></label>
+    <button id="f-export">Export CSV</button>
+  </div>
+</header>
+<main>
+  <div class="error hidden" id="error"></div>
+  <section class="tiles" id="tiles"></section>
+  <section class="card map-card hidden" id="map-section">
+    <div id="map"></div>
+    <div class="legend" id="legend"></div>
+  </section>
+  <section class="card"><table id="table"></table></section>
+</main>
+
+<script type="module">
+import { parquetReadObjects } from 'https://cdn.jsdelivr.net/npm/hyparquet@1.26.2/+esm';
+import { compressors } from 'https://cdn.jsdelivr.net/npm/hyparquet-compressors@1.1.1/+esm';
+
+/* ======================================================== configuration ==
+   ADAPT: the ids of the forms created during the setup (null = not used), the
+   title, and the org unit type names offered in "Group by" (top to bottom). */
+const CONFIG = {
+  title: 'Net campaign — dashboard',
+  forms: {
+    household: null,     // 01 household registration
+    distribution: null,  // 02 net distribution
+    absent: null,        // 03 household absent or refused
+    routine: null,       // 05 household served by routine distribution
+  },
+  levels: ['Region', 'District', 'Health facility'],
+  /* The map of households. `enabled: false` removes it. `gpsQuestion`: the geopoint question of
+     the forms; without it, the GPS position of the submission is used. `labels`: the name of each
+     org unit of the "Group by" level, above its households. `tiles`: Bluesquare's vector tiles
+     (OpenStreetMap), `null` for a plain background. `theme`: 'light', 'dark', or 'auto' (follows
+     the dark mode of the computer). */
+  map: {
+    enabled: true,
+    gpsQuestion: 'household_gps',
+    labels: true,
+    tiles: 'https://martin.bluesquare.org/osm',
+    theme: 'auto',
+  },
+};
+
+/* ================================================================= api ==
+   Served by IASO (/pages/<slug>/), the page calls the API on its own domain with
+   the session cookie of the logged-in user: no token in the page. */
+
+async function fetchParquet(path, query, columns) {
+  const u = new URL(path, location.origin);
+  for (const [k, v] of Object.entries(query)) u.searchParams.set(k, v);
+  const res = await fetch(u, { credentials: 'include' });
+  if (res.status === 401 || res.status === 403) throw new Error('Not logged in to IASO, or no access to this data.');
+  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
+  return parquetReadObjects({ file: await res.arrayBuffer(), compressors, columns });
+}
+
+const fetchForm = id => (id ? fetchParquet('/api/instances/', { form_ids: id, parquet: 'true' }) : Promise.resolve([]));
+
+const fetchOrgUnits = () => fetchParquet('/api/orgunits/', { parquet: 'true', order: 'id' },
+  ['org_unit_id', 'org_unit_name', 'org_unit_type_name', 'org_unit_parent_id']);
+
+/* ============================================================ hierarchy == */
+
+function buildHierarchy(rows) {
+  const byId = new Map(rows.map(r => [Number(r.org_unit_id), {
+    id: Number(r.org_unit_id), name: r.org_unit_name, type: r.org_unit_type_name,
+    parent: r.org_unit_parent_id == null ? null : Number(r.org_unit_parent_id),
+  }]));
+  const memo = new Map();
+  // The ancestor of each type, found by walking up the parents.
+  const ancestors = id => {
+    if (memo.has(id)) return memo.get(id);
+    const out = {};
+    for (let n = byId.get(id), guard = 0; n && guard < 30; n = byId.get(n.parent), guard++) {
+      if (!(n.type in out)) out[n.type] = n;
+    }
+    memo.set(id, out);
+    return out;
+  };
+  return { byId, ancestors };
+}
+
+/* ================================================================ data == */
+
+const num = v => (v == null || v === '' ? 0 : Number(v) || 0);
+const day = (v, fallback) => {
+  if (v) return String(v).slice(0, 10);
+  if (fallback == null) return null;
+  const d = typeof fallback === 'number' ? new Date(fallback * (fallback < 1e12 ? 1000 : 1)) : new Date(fallback);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+};
+const base = r => ({ ou: r.iaso_subm_org_unit_id == null ? null : Number(r.iaso_subm_org_unit_id),
+                     entity: r.iaso_subm_entity_id ?? null, pos: position(r) });
+
+// [longitude, latitude] of a submission: the geopoint question ("lat lon alt acc"), else the
+// GPS position of the submission. null without a usable position.
+function position(r) {
+  const ok = (lat, lon) => Number.isFinite(lat) && Number.isFinite(lon) && (lat || lon)
+    && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+  const g = CONFIG.map.gpsQuestion ? r[CONFIG.map.gpsQuestion] : null;
+  if (typeof g === 'string') {
+    const [lat, lon] = g.trim().split(/\s+/).map(Number);
+    if (ok(lat, lon)) return [lon, lat];
+  }
+  const lat = Number(r.iaso_subm_latitude), lon = Number(r.iaso_subm_longitude);
+  return r.iaso_subm_latitude != null && ok(lat, lon) ? [lon, lat] : null;
+}
+
+// Field names are those of the example XLSForms: keep them in sync with the forms.
+function normalize(raw) {
+  return {
+    households: raw.household.map(r => ({ ...base(r), day: day(r.registration_date, r.iaso_subm_source_created_at),
+      people: num(r.people_count), netsNeeded: num(r.nets_needed) })),
+    distributions: raw.distribution.map(r => ({ ...base(r), day: day(r.distribution_date, r.iaso_subm_source_created_at),
+      nets: num(r.nets_given), scanned: num(r.nets_scanned) })),
+    absent: raw.absent.map(r => ({ ...base(r), day: day(null, r.iaso_subm_source_created_at), status: r.status || '' })),
+    routine: raw.routine.map(r => ({ ...base(r), day: day(r.registration_date, r.iaso_subm_source_created_at),
+      nets: num(r.routine_nets_received) })),
+  };
+}
+
+function metrics(d) {
+  const served = new Set(d.distributions.map(x => x.entity).filter(Boolean));
+  const enumerated = d.households.length;
+  const servedHouseholds = d.households.filter(h => h.entity && served.has(h.entity)).length;
+  const netsNeeded = d.households.reduce((s, h) => s + h.netsNeeded, 0);
+  const netsGiven = d.distributions.reduce((s, x) => s + x.nets, 0);
+  const absent = d.absent.filter(a => a.status === 'absent').length;
+  const refused = d.absent.filter(a => a.status === 'refused').length;
+  const visited = enumerated + d.routine.length + absent + refused;
+  return {
+    enumerated, routine: d.routine.length, censused: enumerated + d.routine.length, absent, refused,
+    people: d.households.reduce((s, h) => s + h.people, 0), netsNeeded,
+    servedHouseholds, netsGiven,
+    scanned: d.distributions.reduce((s, x) => s + x.scanned, 0),
+    conversion: enumerated ? servedHouseholds / enumerated : null,
+    coverage: netsNeeded ? netsGiven / netsNeeded : null,
+    refusalRate: visited ? refused / visited : null,
+  };
+}
+
+/* =============================================================== view == */
+
+const fmt = new Intl.NumberFormat('en');
+const int = v => (v == null ? '—' : fmt.format(Math.round(v)));
+const pct = v => (v == null ? '—' : `${(v * 100).toFixed(1)} %`);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+const COLUMNS = [
+  ['enumerated', 'Enumerated', int], ['routine', 'Served by routine', int], ['absent', 'Absent', int],
+  ['refused', 'Refused', int], ['people', 'People', int], ['netsNeeded', 'Nets needed', int],
+  ['servedHouseholds', 'Households served', int], ['netsGiven', 'Nets given', int],
+  ['conversion', 'Served / enumerated', pct], ['coverage', 'Nets given / needed', pct],
+];
+
+const state = { data: null, hierarchy: null, from: '', to: '', level: CONFIG.levels[CONFIG.levels.length - 1], rows: [], view: null };
+
+/* ================================================================ map == */
+
+/* Base map drawn by the report from Bluesquare's vector tiles (Protomaps / OpenStreetMap):
+   land, green areas, water, roads, buildings, boundaries, with the colours of martin's light and
+   dark styles. martin's ready-made styles (/styles/...) cannot be used here: their sprites and
+   fonts are not served to other sites (no CORS) and their URLs are relative. No text: place
+   names come from the report. Without network the tiles are missing and the land colour stays. */
+function baseStyle(tiles, dark) {
+  var c = dark
+    ? { earth: "#1f1f1f", green: "#192a24", water: "#31353f", building: "#111111", minor: "#333333",
+        major: "#3d3d3d", highway: "#474747", casing: "#1f1f1f", boundary: "#5b6374" }
+    : { earth: "#e2dfda", green: "#9cd3b4", water: "#80deea", building: "#cccccc", minor: "#ffffff",
+        major: "#ffffff", highway: "#ffffff", casing: "#e0e0e0", boundary: "#adadad" };
+  var exp = function (stops) { return ["interpolate", ["exponential", 1.6], ["zoom"]].concat(stops); };
+  var road = function (id, kind, paint, minzoom) {
+    return { id: id, type: "line", source: "osm", "source-layer": "roads", minzoom: minzoom || 0,
+             filter: ["all", ["==", ["get", "kind"], kind], ["!", ["has", "is_tunnel"]]],
+             layout: { "line-cap": "round", "line-join": "round" }, paint: paint };
+  };
+  return {
+    version: 8,
+    sources: { osm: { type: "vector", tiles: [tiles.replace(/\/$/, "") + "/{z}/{x}/{y}"], maxzoom: 15,
+                      attribution: "© OpenStreetMap" } },
+    layers: [
+      { id: "background", type: "background", paint: { "background-color": c.earth } },
+      { id: "green", type: "fill", source: "osm", "source-layer": "landuse",
+        filter: ["in", ["get", "kind"], ["literal", ["national_park", "park", "protected_area", "nature_reserve",
+          "forest", "wood", "scrub", "grassland", "grass", "village_green"]]],
+        paint: { "fill-color": c.green, "fill-opacity": ["interpolate", ["linear"], ["zoom"], 6, 0, 11, 0.8] } },
+      { id: "water", type: "fill", source: "osm", "source-layer": "water",
+        filter: ["==", ["geometry-type"], "Polygon"], paint: { "fill-color": c.water } },
+      { id: "rivers", type: "line", source: "osm", "source-layer": "water", minzoom: 9,
+        filter: ["in", ["get", "kind"], ["literal", ["river", "stream", "canal"]]],
+        paint: { "line-color": c.water, "line-width": exp([9, 0.5, 18, 10]) } },
+      { id: "buildings", type: "fill", source: "osm", "source-layer": "buildings", minzoom: 13,
+        paint: { "fill-color": c.building, "fill-opacity": 0.6 } },
+      { id: "boundaries", type: "line", source: "osm", "source-layer": "boundaries",
+        paint: { "line-color": c.boundary, "line-width": ["case", ["<=", ["get", "kind_detail"], 2], 1, 0.5],
+                 "line-dasharray": [3, 2] } },
+      road("roads-other", "other", { "line-color": c.minor, "line-width": exp([14, 0.5, 20, 10]) }, 14),
+      road("roads-minor", "minor_road", { "line-color": c.minor, "line-width": exp([11, 0, 12.5, 0.5, 15, 2, 18, 11]) }, 11),
+      road("roads-major-casing", "major_road", { "line-color": c.casing, "line-width": exp([7, 0, 12, 3, 15, 5, 18, 15]) }),
+      road("roads-major", "major_road", { "line-color": c.major, "line-width": exp([6, 0, 12, 1.6, 15, 3, 18, 13]) }),
+      road("roads-highway-casing", "highway", { "line-color": c.casing, "line-width": exp([3, 0, 6, 2, 12, 3.5, 15, 7, 18, 17]) }),
+      road("roads-highway", "highway", { "line-color": c.highway, "line-width": exp([3, 0, 6, 1.1, 12, 1.6, 15, 5, 18, 15]) })
+    ]
+  };
+}
+
+const MAP_KINDS = [
+  ['enumerated', 'Enumerated, not served yet', '--enum'], ['served', 'Served', '--dist'],
+  ['absent', 'Absent / refused', '--absent'], ['routine', 'Served by routine', '--routine'],
+];
+const cssColor = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const BLANK_STYLE = { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#eceae4' } }] };
+const map = { gl: null, ready: false, labels: [], bounds: new Map() };
+
+function initMap() {
+  if (!CONFIG.map.enabled || !window.maplibregl) return;
+  document.getElementById('map-section').classList.remove('hidden');
+  const dark = CONFIG.map.theme === 'dark' || (CONFIG.map.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  const style = CONFIG.map.tiles ? baseStyle(CONFIG.map.tiles, dark) : BLANK_STYLE;
+  try {
+    map.gl = new maplibregl.Map({ container: 'map', style, center: [0, 0], zoom: 1, attributionControl: { compact: true } });
+  } catch (e) {
+    document.getElementById('map-section').classList.add('hidden'); // no WebGL
+    return;
+  }
+  map.gl.addControl(new maplibregl.NavigationControl({ showCompass: false }));
+  // A missing tile (no network, server down) leaves the land colour: the households still show.
+  map.gl.on('error', () => { document.getElementById('map-warn').textContent = 'Base map incomplete: households are still shown.'; });
+  map.gl.on('load', () => {
+    map.gl.addSource('households', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    map.gl.addLayer({ id: 'households', type: 'circle', source: 'households', paint: {
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 6, 2.5, 12, 5, 16, 7],
+      'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 0.8 } });
+    map.gl.on('click', 'households', e => {
+      const p = e.features[0].properties;
+      new maplibregl.Popup({ closeButton: false }).setLngLat(e.lngLat)
+        .setHTML(`<b>${esc(p.kind)}</b><br>${esc(p.place)}<br>${esc(p.day || '')}`).addTo(map.gl);
+    });
+    map.gl.on('mouseenter', 'households', () => { map.gl.getCanvas().style.cursor = 'pointer'; });
+    map.gl.on('mouseleave', 'households', () => { map.gl.getCanvas().style.cursor = ''; });
+    map.ready = true;
+    renderMap(true);
+  });
+  document.getElementById('legend').innerHTML = MAP_KINDS.map(([, label, c]) =>
+    `<span style="--c:var(${c})"><i></i>${esc(label)}</span>`).join('') + '<span id="map-warn"></span>';
+}
+
+/** The households of the current view on the map, with the names of the "Group by" places. */
+function renderMap(fit) {
+  if (!map.ready || !state.view) return;
+  const v = state.view;
+  const served = new Set(v.distributions.map(x => x.entity).filter(Boolean));
+  const groupOf = ou => (ou == null ? null : state.hierarchy.ancestors(ou)[state.level]);
+  const placeOf = ou => (ou == null ? '' : state.hierarchy.byId.get(ou)?.name || '');
+  const features = [];
+  const places = new Map();
+  const add = (rows, kind) => {
+    const [, label, c] = MAP_KINDS.find(k => k[0] === kind);
+    const color = cssColor(c);
+    for (const r of rows) {
+      if (!r.pos) continue;
+      features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: r.pos },
+        properties: { color, kind: label, place: placeOf(r.ou), day: r.day } });
+      const g = groupOf(r.ou);
+      if (!g) continue;
+      // Label above the northernmost household of the place, so as not to hide the points.
+      const s = places.get(g.id) || { name: g.name, north: -90, lonSum: 0, n: 0, bounds: new maplibregl.LngLatBounds(r.pos, r.pos) };
+      s.north = Math.max(s.north, r.pos[1]); s.lonSum += r.pos[0]; s.n += 1; s.bounds.extend(r.pos);
+      places.set(g.id, s);
+    }
+  };
+  add(v.households.filter(h => !(h.entity && served.has(h.entity))), 'enumerated');
+  add(v.households.filter(h => h.entity && served.has(h.entity)), 'served');
+  add(v.absent, 'absent');
+  add(v.routine, 'routine');
+  map.gl.getSource('households').setData({ type: 'FeatureCollection', features });
+  map.labels.forEach(l => l.remove());
+  map.labels = !CONFIG.map.labels ? [] : [...places.values()].map(s => {
+    const el = document.createElement('div');
+    el.className = 'place';
+    el.textContent = s.name;
+    return new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -6] })
+      .setLngLat([s.lonSum / s.n, s.north]).addTo(map.gl);
+  });
+  map.bounds = new Map([...places.values()].map(s => [s.name, s.bounds]));
+  if (fit && features.length) {
+    const b = new maplibregl.LngLatBounds(features[0].geometry.coordinates, features[0].geometry.coordinates);
+    for (const f of features) b.extend(f.geometry.coordinates);
+    map.gl.fitBounds(b, { padding: 50, maxZoom: 15, duration: 0 });
+  }
+  document.getElementById('legend').dataset.points = features.length;
+}
+
+/** Click on a row of the table: zoom on that place's households. */
+function zoomTo(name) {
+  const b = map.bounds.get(name);
+  if (!map.ready || !b) return;
+  map.gl.fitBounds(b, { padding: 50, maxZoom: 16 });
+  document.getElementById('map-section').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+const inRange = r => (!state.from || (r.day && r.day >= state.from)) && (!state.to || (r.day && r.day <= state.to));
+const filtered = () => Object.fromEntries(Object.entries(state.data).map(([k, rows]) => [k, rows.filter(inRange)]));
+
+function render(fit = false) {
+  const view = filtered();
+  state.view = view;
+  const m = metrics(view);
+  const tiles = [
+    ['Households enumerated', int(m.enumerated), 'to be served in the campaign', '--enum'],
+    ['Served by routine', int(m.routine), 'already had nets', '--routine'],
+    ['Households censused', int(m.censused), 'enumerated + routine', '--enum'],
+    ['Absent / refused', `${int(m.absent)} / ${int(m.refused)}`, `refusal rate ${pct(m.refusalRate)}`, '--absent'],
+    ['Nets needed', int(m.netsNeeded), `${int(m.people)} people`, '--enum'],
+    ['Households served', int(m.servedHouseholds), `${pct(m.conversion)} of enumerated`, '--dist'],
+    ['Nets given', int(m.netsGiven), `${pct(m.coverage)} of needs · ${int(m.scanned)} scanned`, '--dist'],
+  ];
+  document.getElementById('tiles').innerHTML = tiles.map(([k, v, n, c]) =>
+    `<div class="tile" style="--c:var(${c})"><div class="k">${esc(k)}</div><div class="v">${v}</div><div class="n">${esc(n)}</div></div>`).join('');
+
+  // One row per org unit of the chosen level; submissions above that level go to "(other)".
+  const groups = new Map();
+  const bucket = ou => {
+    const unit = ou == null ? null : state.hierarchy.ancestors(ou)[state.level];
+    const key = unit ? unit.id : 'other';
+    if (!groups.has(key)) groups.set(key, { name: unit ? unit.name : '(other)', households: [], distributions: [], absent: [], routine: [] });
+    return groups.get(key);
+  };
+  for (const [k, rows] of Object.entries(view)) for (const r of rows) bucket(r.ou)[k].push(r);
+  state.rows = [...groups.values()].map(g => ({ name: g.name, ...metrics(g) }))
+    .sort((a, b) => b.enumerated - a.enumerated || a.name.localeCompare(b.name));
+
+  document.getElementById('table').innerHTML =
+    `<thead><tr><th>${esc(state.level)}</th>${COLUMNS.map(c => `<th>${c[1]}</th>`).join('')}</tr></thead><tbody>`
+    + state.rows.map(r => `<tr data-name="${esc(r.name)}"><td>${esc(r.name)}</td>${COLUMNS.map(([k, , f]) => `<td>${f(r[k])}</td>`).join('')}</tr>`).join('')
+    + '</tbody>';
+  renderMap(fit);
+  document.getElementById('subtitle').textContent =
+    `${int(view.households.length)} households, ${int(view.distributions.length)} distributions`
+    + (state.from || state.to ? ` between ${state.from || '…'} and ${state.to || '…'}` : '');
+}
+
+function exportCsv() {
+  const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [[state.level, ...COLUMNS.map(c => c[1])].map(cell).join(',')]
+    .concat(state.rows.map(r => [r.name, ...COLUMNS.map(([k]) => r[k] ?? '')].map(cell).join(',')));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\n')], { type: 'text/csv' }));
+  a.download = `campaign-${state.level.toLowerCase().replace(/\W+/g, '-')}.csv`;
+  a.click();
+}
+
+async function boot() {
+  document.title = CONFIG.title;
+  document.getElementById('title').textContent = CONFIG.title;
+  const sel = document.getElementById('f-level');
+  sel.innerHTML = CONFIG.levels.map(l => `<option${l === state.level ? ' selected' : ''}>${esc(l)}</option>`).join('');
+  sel.addEventListener('change', e => { state.level = e.target.value; render(); });
+  document.getElementById('f-from').addEventListener('change', e => { state.from = e.target.value; render(true); });
+  document.getElementById('f-to').addEventListener('change', e => { state.to = e.target.value; render(true); });
+  document.getElementById('table').addEventListener('click', e => {
+    const tr = e.target.closest('tr[data-name]');
+    if (tr) zoomTo(tr.dataset.name);
+  });
+  initMap();
+  document.getElementById('f-export').addEventListener('click', exportCsv);
+  try {
+    const names = Object.keys(CONFIG.forms);
+    const [ous, ...tables] = await Promise.all([fetchOrgUnits(), ...names.map(n => fetchForm(CONFIG.forms[n]))]);
+    state.hierarchy = buildHierarchy(ous);
+    state.data = normalize(Object.fromEntries(names.map((n, i) => [n, tables[i]])));
+    render(true);
+  } catch (e) {
+    const box = document.getElementById('error');
+    box.textContent = e.message;
+    box.classList.remove('hidden');
+    document.getElementById('subtitle').textContent = '';
+  }
+}
+
+boot();
+</script>
+</body>
+</html>

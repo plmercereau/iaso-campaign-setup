@@ -26,7 +26,7 @@ import urllib.request
 from urllib.request import Request, urlopen
 
 
-# --- keep-alive (the same block is in connect.py, iaso.py and serve_page.py)
+# --- connection (the same block is in connect.py, iaso.py and serve_page.py)
 # Python asks the server to close the connection after each answer. The proxy of some agent sandboxes then loses the end of
 # the large ones ("IncompleteRead"), so ask to keep it open.
 class _KeepAlive(http.client.HTTPSConnection):
@@ -39,8 +39,18 @@ class _KeepAliveHandler(urllib.request.HTTPSHandler):
         return self.do_open(_KeepAlive, req)
 
 
-urllib.request.install_opener(urllib.request.build_opener(_KeepAliveHandler))
-# --- end of keep-alive
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    """Python sends the access key again after a redirection, even to another server: leave it out in that case."""
+
+    def redirect_request(self, req, *args):
+        new = super().redirect_request(req, *args)
+        if new is not None and (new.type, new.host) != (req.type, req.host):
+            new.remove_header("Authorization")
+        return new
+
+
+urllib.request.install_opener(urllib.request.build_opener(_KeepAliveHandler, _Redirect))
+# --- end of connection
 
 FILE = pathlib.Path("iaso_config.txt")
 WAIT = 100  # seconds: agents often stop a command after 2 minutes

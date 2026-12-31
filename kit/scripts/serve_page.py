@@ -26,11 +26,12 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import http.client
 
 
-# --- keep-alive (the same block is in connect.py, iaso.py and serve_page.py)
+# --- connection (the same block is in connect.py, iaso.py and serve_page.py)
 # Python asks the server to close the connection after each answer. The proxy of some agent sandboxes then loses the end of
 # the large ones ("IncompleteRead"), so ask to keep it open.
 class _KeepAlive(http.client.HTTPSConnection):
@@ -43,8 +44,18 @@ class _KeepAliveHandler(urllib.request.HTTPSHandler):
         return self.do_open(_KeepAlive, req)
 
 
-urllib.request.install_opener(urllib.request.build_opener(_KeepAliveHandler))
-# --- end of keep-alive
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    """Python sends the access key again after a redirection, even to another server: leave it out in that case."""
+
+    def redirect_request(self, req, *args):
+        new = super().redirect_request(req, *args)
+        if new is not None and (new.type, new.host) != (req.type, req.host):
+            new.remove_header("Authorization")
+        return new
+
+
+urllib.request.install_opener(urllib.request.build_opener(_KeepAliveHandler, _Redirect))
+# --- end of connection
 
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -142,10 +153,21 @@ def check(page):
     sys.exit(1 if errors else 0)
 
 
+def refused(path, headers, port):
+    """The preview adds the access key to the requests: other sites open in the browser must not use it, nor any page read the key."""
+    if headers.get("Host") not in (f"localhost:{port}", f"127.0.0.1:{port}"):
+        return True
+    if headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+        return True
+    return "token" in urllib.parse.unquote(path).lower()
+
+
 def serve(page, port):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path.startswith("/api/"):
+            if refused(self.path, self.headers, port):
+                body, status, ctype = b"refused", 403, "text/plain"
+            elif self.path.startswith("/api/"):
                 status, body = get(self.path)
                 status = status or 502
                 ctype = "application/octet-stream" if body[:4] == b"PAR1" else "application/json"

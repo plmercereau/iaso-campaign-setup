@@ -32,6 +32,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import socket
 import sys
 import urllib.error
@@ -41,7 +42,7 @@ import uuid
 import http.client
 
 
-# --- keep-alive (the same block is in connect.py, iaso.py and serve_page.py)
+# --- connection (the same block is in connect.py, iaso.py and serve_page.py)
 # Python asks the server to close the connection after each answer. The proxy of some agent sandboxes then loses the end of
 # the large ones ("IncompleteRead"), so ask to keep it open.
 class _KeepAlive(http.client.HTTPSConnection):
@@ -54,8 +55,18 @@ class _KeepAliveHandler(urllib.request.HTTPSHandler):
         return self.do_open(_KeepAlive, req)
 
 
-urllib.request.install_opener(urllib.request.build_opener(_KeepAliveHandler))
-# --- end of keep-alive
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    """Python sends the access key again after a redirection, even to another server: leave it out in that case."""
+
+    def redirect_request(self, req, *args):
+        new = super().redirect_request(req, *args)
+        if new is not None and (new.type, new.host) != (req.type, req.host):
+            new.remove_header("Authorization")
+        return new
+
+
+urllib.request.install_opener(urllib.request.build_opener(_KeepAliveHandler, _Redirect))
+# --- end of connection
 
 
 CONFIG = pathlib.Path(__file__).resolve().parent.parent / "iaso_config.txt"
@@ -86,6 +97,8 @@ def _env():
         login = url.strip('"').rstrip("/") + "/login/?next=/api/apitoken/"
         sys.exit(f"IASO_TOKEN missing: open {login} , log in, copy the token "
                  "and paste it after IASO_TOKEN= in iaso_config.txt (see INSTRUCTIONS.md, § 1).")
+    if not re.match(r"https://|http://(localhost|127\.0\.0\.1)(:\d+)?(/|$)", url):
+        sys.exit("IASO_URL must start with https:// in iaso_config.txt: the access key would travel unprotected.")
     return url.rstrip("/").removesuffix("/api/apitoken").removesuffix("/dashboard"), token
 
 
@@ -95,7 +108,14 @@ BASE, TOKEN = _env()
 def call(method, path, payload=None, raw=None, content_type="application/json", allow=()):
     """One API call. Returns the parsed JSON (or None for an empty body); exits on HTTP errors,
     except the status codes listed in `allow`, returned as the int."""
-    url = path if path.startswith("http") else BASE + path
+    if path.startswith(("http://", "https://")):  # the "next" link of a page of results
+        parts = urllib.parse.urlsplit(path)
+        if parts.netloc != urllib.parse.urlsplit(BASE).netloc:
+            sys.exit(f"{path} is not on {BASE}: the access key is only sent to this server.")
+        path = parts.path + ("?" + parts.query if parts.query else "")
+    if not path.startswith("/"):
+        sys.exit(f"The path must start with /: {path}")
+    url = BASE + path
     # Spaces and accents in search terms would make the request invalid: encode them.
     url = urllib.parse.quote(url, safe=":/?&=,;[]{}\"'%+@!$()*~#")
     data = raw if raw is not None else (json.dumps(payload).encode() if payload is not None else None)
@@ -657,14 +677,17 @@ QR_TEXT = {
 
 
 def qr_codes(project_ids, folder):
-    """Writes the QR code images (Play Store + one per project) and qr_codes.html that shows them."""
+    """Writes the QR code images (Play Store, one per project, test codes) and qr_codes.html that shows the first two."""
     import base64
     import html
     import shutil
     out = pathlib.Path(folder)
     out.mkdir(parents=True, exist_ok=True)
     t = QR_TEXT[LANG]
-    shutil.copy(CONFIG.parent / "assets" / "play_store_iaso_qr.png", out / "play_store_iaso_qr.png")
+    assets = CONFIG.parent / "assets"
+    for image in (assets / "play_store_iaso_qr.png", assets / "test_qr_codes.png", *sorted((assets / "test_codes").glob("*.png"))):
+        shutil.copy(image, out / image.name)
+        print(f"{image.stem}: {(out / image.name).resolve()}")
     projects = results(get("/api/projects/"), "projects")
     if project_ids:
         projects = [p for p in projects if str(p["id"]) in project_ids or p["app_id"] in project_ids]
@@ -679,7 +702,7 @@ def qr_codes(project_ids, folder):
         (out / name).write_bytes(base64.b64decode(data.split(",", 1)[1]))
         cards.append(f'<figure><img src="{name}" alt="{html.escape(p["app_id"])}"><figcaption><b>{html.escape(p["name"])}</b>'
                      f'<br>{t["app_id"]}: <code>{html.escape(p["app_id"])}</code></figcaption></figure>')
-        print(f"project {p['id']} {p['name']}: {out / name}")
+        print(f"project {p['id']} {p['name']}: {(out / name).resolve()}")
     page = f"""<!doctype html><html lang="{LANG}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{t['title']}</title>
 <style>body{{font:15px/1.5 system-ui,sans-serif;margin:0;padding:16px;background:#fff;color:#1b1b19}}
@@ -696,7 +719,7 @@ img{{width:240px;max-width:100%;height:auto;image-rendering:pixelated}}p{{max-wi
 <p>{t['manual']} <code>{html.escape(BASE)}</code></p>
 </body></html>"""
     (out / "qr_codes.html").write_text(page, encoding="utf-8")
-    print(f"page: {out / 'qr_codes.html'}")
+    print(f"page: {(out / 'qr_codes.html').resolve()}")
 
 
 def main(argv):

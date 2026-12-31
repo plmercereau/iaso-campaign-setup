@@ -25,6 +25,8 @@ one, write a short numbered list and wait. In this document and in `kit/steps/`,
 
 - At most 4 questions together, on the same topic, with 2 to 4 options each and a header of 12 characters at most. Your tool
   adds "Other" by itself. *Several choices* means multi-select.
+- **Ask each question once, with the tool.** A message that has them type a line (`! ...`) holds this line and why, without any question or
+  list of choices: the question comes after, when they have typed it.
 - Recommended option first. Adapt the options to what you know, and skip a question whose answer you already have.
 - For a free answer (a name, a list of districts), offer one or two plausible values and let the user type theirs.
 
@@ -371,7 +373,7 @@ reference).
 
 ## 10. Phone test
 
-Only now, with every app complete. **Read `kit/steps/phone.md` and follow it with the user**: QR codes, installation and
+Only now, with every app complete. **Read `kit/steps/phone.md` and follow it with the user**: QR codes shown in the conversation, installation and
 connection of the app, guided test one step at a time, test data. Do it even if they have no phone: it says what to leave them.
 
 ## 11. End of the setup

@@ -79,20 +79,21 @@ document.getElementById("balance").textContent =
 
 var totals = {};
 ledger.forEach(function (i) {
-  var k = i.formName + "|" + i.impact;
-  totals[k] = (totals[k] || 0) + Number(i.value || 0);
+  var k = JSON.stringify([i.formName, i.impact]);
+  totals[k] = totals[k] || { formName: i.formName, impact: i.impact, total: 0 };
+  totals[k].total += Number(i.value || 0);
 });
 document.getElementById("totals").innerHTML = "<tr><th>Form</th><th></th></tr>" +
   Object.keys(totals).sort().map(function (k) {
-    var p = k.split("|");
-    return "<tr><td>" + esc(p[0]) + '</td><td class="q ' + p[1] + '">' + sign[p[1]] + totals[k] + "</td></tr>";
+    var t = totals[k];
+    return "<tr><td>" + esc(t.formName) + '</td><td class="q ' + esc(t.impact) + '">' + (sign[t.impact] || "") + t.total + "</td></tr>";
   }).join("");
 
 document.getElementById("ledger").innerHTML = "<tr><th>Date</th><th>Form</th><th></th></tr>" +
   ledger.slice().sort(function (a, b) { return Number(b.createdAt) - Number(a.createdAt); }).slice(0, 30).map(function (i) {
     var d = new Date(Number(i.createdAt));
     return "<tr><td>" + (isNaN(d) ? "" : localDay(d) + " " + d.toTimeString().slice(0, 5)) + (i.synced === false ? " ⏳" : "") +
-      "</td><td>" + esc(i.formName) + '</td><td class="q ' + i.impact + '">' + sign[i.impact] + esc(i.value) + "</td></tr>";
+      "</td><td>" + esc(i.formName) + '</td><td class="q ' + esc(i.impact) + '">' + (sign[i.impact] || "") + esc(i.value) + "</td></tr>";
   }).join("");
 </script>
 </body>

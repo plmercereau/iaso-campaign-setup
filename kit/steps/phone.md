@@ -53,7 +53,7 @@ If it does not install: the app needs Android 6 or later, some free storage, and
 
 1. **Show the code** of the **Enumeration** app. In the app, they choose to **scan a QR code**, and scan it.
 2. Accept the permissions (camera, location).
-3. Log in with their IASO username and password, the same as on the web.
+3. Log in with their own IASO username and password, the same as on the web (not a test user).
 4. Wait for the first synchronisation to finish. It needs a network.
 
 > **Ask** `Connection`: What do you see on the phone?
@@ -78,7 +78,8 @@ A new campaign has no data, so most screens are empty: this test fills them. Pro
 > - **All the apps**: also special groups, workers, stock and reports
 
 **Adapt the steps to the decisions**: net rule, what has a QR code, bale size, language of the app. Give **one step at a time**: what to do, then what they
-should see. **Show the code** of the step when it has one (two codes: one after the other). After each step:
+should see. **Show the code** of the step when it has one.
+A step with several codes is split: one code, one message, one question, so that they never scan the wrong one. After each step:
 
 > **Ask** `Result`: <what they should see>?
 > - **Yes** / **No, something else**: tell me what you see / **I do not see the code** (steps with a code) / **Skip this step**
@@ -94,7 +95,7 @@ the buttons can vary with the version of the app.
 | 3 | Enumeration | Register an absent household (*Household absent or refusing*) | A short code to write on the door; the app offers a revisit |
 | 4 | Enumeration | *Send Finalized Forms*, *Send to server*, then *More options > Refresh data* | Both households are listed, each with *Net distribution* |
 | 5 | Enumeration | On the search screen, scan **ticket 900001** again | The app refuses to register it twice. It compares only with the households already on the phone: that is why step 4 comes first |
-| 6 | Distribution | Switch to the Distribution app, refresh, find **ticket 900001**, hand over the nets by scanning **NET-TEST-01** and **NET-TEST-02** | 2 nets out of 2; after sending, the distribution is no longer offered |
+| 6 | Distribution | Four codes, in this order: the **Distribution app** (then refresh), **ticket 900001** to find the household, **NET-TEST-01** and **NET-TEST-02** to hand over the nets | 2 nets out of 2; after sending, the distribution is no longer offered |
 | 7 | Distribution | Look for a button to create a household | There is none: only enumerated households are served |
 | 8 | Special groups | Register "Hope orphanage", 20 nets planned, then its distribution | The distribution is offered once |
 | 9 | Workers | Register a worker (8-digit phone in the templates, ID number with digits only), then one day of attendance, validated | The worker is listed, with the day recorded |

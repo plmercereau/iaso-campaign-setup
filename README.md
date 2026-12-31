@@ -23,6 +23,7 @@ the agent works. Never commit this file or paste the key in a conversation.
 ## Change it
 
 Edit the files in `site/` or `kit/` and push. A GitHub action zips the kit on each push, and publishes the site from `main`.
+If the site moves to another address, change `SITE` in `kit/scripts/iaso.py`.
 To try a change first, run `bash build.sh` and give your agent the path of `_site/INSTRUCTIONS.md`.
 
 ## Origin

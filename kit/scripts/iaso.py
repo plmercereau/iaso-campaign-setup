@@ -71,6 +71,7 @@ urllib.request.install_opener(urllib.request.build_opener(_KeepAliveHandler, _Re
 
 CONFIG = pathlib.Path(__file__).resolve().parent.parent / "iaso_config.txt"
 LANG = "en"  # language of the qr_codes.html page
+SITE = "https://plmercereau.github.io/iaso-campaign-setup"  # where build.sh publishes the codes that are the same for everybody
 
 
 def _env():
@@ -687,7 +688,7 @@ def qr_codes(project_ids, folder):
     assets = CONFIG.parent / "assets"
     for image in (assets / "play_store_iaso_qr.png", assets / "test_qr_codes.png", *sorted((assets / "test_codes").glob("*.png"))):
         shutil.copy(image, out / image.name)
-        print(f"{image.stem}: {(out / image.name).resolve()}")
+        print(f"{image.stem}: image {(out / image.name).resolve()} link {SITE}/codes/{image.name}")
     projects = results(get("/api/projects/"), "projects")
     if project_ids:
         projects = [p for p in projects if str(p["id"]) in project_ids or p["app_id"] in project_ids]
@@ -702,7 +703,7 @@ def qr_codes(project_ids, folder):
         (out / name).write_bytes(base64.b64decode(data.split(",", 1)[1]))
         cards.append(f'<figure><img src="{name}" alt="{html.escape(p["app_id"])}"><figcaption><b>{html.escape(p["name"])}</b>'
                      f'<br>{t["app_id"]}: <code>{html.escape(p["app_id"])}</code></figcaption></figure>')
-        print(f"project {p['id']} {p['name']}: {(out / name).resolve()}")
+        print(f"project {p['id']} {p['name']}: image {(out / name).resolve()} link {BASE}/api/projects/{p['id']}/qr_code/")
     page = f"""<!doctype html><html lang="{LANG}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{t['title']}</title>
 <style>body{{font:15px/1.5 system-ui,sans-serif;margin:0;padding:16px;background:#fff;color:#1b1b19}}

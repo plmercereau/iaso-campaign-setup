@@ -9,17 +9,24 @@ python3 kit/scripts/iaso.py qr-codes <project id> <project id> ... --out qr_code
 ```
 
 It writes one image per code (`play_store_iaso_qr.png`, `qr_<app_id>.png` for each app, the test codes such as `ticket_900001.png`), and two pages with
-all of them: `qr_codes.html` (installation and apps) and `test_qr_codes.png`. Do not show anything yet: go to B.
+all of them: `qr_codes.html` (installation and apps) and `test_qr_codes.png`. For each code, it prints the path of the image and a web link.
+Do not show anything yet: go to B.
 
-**To show a code**, when a step below says so, only the one it needs, in the conversation:
+**To show a code**, when a step below says so: only the one it needs, always as an image **and** as a link, since not every terminal shows images.
 
-1. In Claude Code, open the image with `Read`: the user sees it above your next message. With another agent, put it in your message as a Markdown image with
-   its full path, `![Enumeration app](/full/path/qr_codes/qr_<app_id>.png)`, or use the tool that sends a file to the user if you have one.
-2. Say what the code is, and that a click enlarges it if it is too small to scan. Then ask the question of the step.
+1. The image. In Claude Code, open it with `Read`: the user sees it above your next message. With another agent, put it in the message as a Markdown image with
+   its full path, or use the tool that sends a file to the user if you have one.
+2. The message: what to do with the code, then the web link that `qr-codes` printed, as it is, alone on the last line. Never a link to the file: a click would
+   show its folder. The link of an app opens on the IASO server, in the browser where they are logged in:
 
-Not every terminal shows images. **If they do not see it**, open `qr_codes/qr_codes.html` or
-`qr_codes/test_qr_codes.png` on their screen (`open`, `xdg-open` or `start`), and keep to these pages for the next codes. If a sandbox blocks this, have them type
-`! open qr_codes/qr_codes.html qr_codes/test_qr_codes.png` (without the `!` in a terminal), in an ordinary message that ends your turn.
+   > Scan this code with the camera of the phone: it opens IASO in the Play Store. If you do not see it above, open this link:
+   > https://plmercereau.github.io/iaso-campaign-setup/codes/play_store_iaso_qr.png
+
+3. The question of the step.
+
+If the link of an app says that they are not authenticated, have them log in to IASO in the same browser, then open it again. **If neither works**, open `qr_codes/qr_codes.html` or `qr_codes/test_qr_codes.png` on their screen (`open`, `xdg-open` or `start`), and keep to these pages for the
+next codes. If a sandbox blocks this, have them type `! open qr_codes/qr_codes.html qr_codes/test_qr_codes.png` (without the `!` in a terminal), in an ordinary
+message that ends your turn.
 
 ## B. The phone
 
@@ -43,11 +50,10 @@ Not every terminal shows images. **If they do not see it**, open `qr_codes/qr_co
 
 > **Ask** `Install`: Is IASO open on the phone?
 > - **Yes**
-> - **I do not see the code**: I open it another way
-> - **The code does not scan**: I give you the link to type or send to the phone
+> - **A problem with the code**: I cannot open it, or it does not scan
 > - **It does not install**: tell me the message
 
-If it does not install: the app needs Android 6 or later, some free storage, and a Google account in the Play Store.
+If the code does not scan, give them the address of the Play Store above, to type on the phone or to send to it. If it does not install: the app needs Android 6 or later, some free storage, and a Google account in the Play Store.
 
 ## D. Connect the app to the campaign
 
@@ -58,8 +64,7 @@ If it does not install: the app needs Android 6 or later, some free storage, and
 
 > **Ask** `Connection`: What do you see on the phone?
 > - **The Enumeration home screen**
-> - **I do not see the code**: I open it another way
-> - **The QR code is not accepted**
+> - **A problem with the code**: I cannot open it, or the app does not accept it
 > - **An error**: the login is refused, or the synchronisation stops: tell me the message and the step
 
 | Problem | What to do |
@@ -82,7 +87,7 @@ should see. **Show the code** of the step when it has one.
 A step with several codes is split: one code, one message, one question, so that they never scan the wrong one. After each step:
 
 > **Ask** `Result`: <what they should see>?
-> - **Yes** / **No, something else**: tell me what you see / **I do not see the code** (steps with a code) / **Skip this step**
+> - **Yes** / **No, something else**: tell me what you see / **A problem with the code** (steps with a code) / **Skip this step**
 
 After each synchronisation, check yourself that the data arrived (`get "/api/instances/?form_ids=<form id>&limit=10"`): it often explains a "no". If they say that it is
 sent but nothing has arrived, have them send again once, then go on, and say in the final summary that this step is not confirmed. The names of
